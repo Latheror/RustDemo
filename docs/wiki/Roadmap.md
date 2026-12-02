@@ -2,16 +2,16 @@
 
 ## V1
 
-- Serveur WebSocket et salons
-- Persistance SQLite
-- API admin et dashboard
-- Client TUI
+- WebSocket server and rooms
+- SQLite persistence
+- Admin API and dashboard
+- TUI client
 
 ## V2
 
-- Comptes et Argon2
-- Messages prives
-- TLS natif
-- Metriques Prometheus
-- Client web complet
-- Tests end-to-end
+- Accounts and Argon2
+- Private messages
+- Native TLS
+- Prometheus metrics
+- Full web client
+- End-to-end tests

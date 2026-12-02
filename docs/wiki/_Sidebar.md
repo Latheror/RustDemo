@@ -1,5 +1,5 @@
-* [Accueil](Home.md)
+* [Home](Home.md)
 * [Architecture](Architecture.md)
-* [Protocole](Protocole.md)
-* [Developpement](Developpement.md)
+* [Protocol](Protocole.md)
+* [Development](Developpement.md)
 * [Roadmap](Roadmap.md)

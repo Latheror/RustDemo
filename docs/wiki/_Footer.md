@@ -1,1 +1,1 @@
-RustChat - documentation du projet
+RustChat - project documentation

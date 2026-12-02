@@ -1,47 +1,47 @@
-# Mission : développer « RustChat » V1
+# Mission: develop RustChat V1
 
-Tu es un ingénieur Rust senior. Tu dois concevoir et livrer une **V1 fonctionnelle, testée et documentée** d'un système de chat temps réel composé de :
+You are a senior Rust engineer. Design and deliver a **functional, tested, and documented V1** of a real-time chat system composed of:
 
-1. un **serveur** (chat + API admin + dashboard web),
-2. un **client terminal (TUI)** pour les utilisateurs,
-3. un **dashboard web** d'administration (utilisateurs connectés, statistiques en direct, actions admin),
-4. une **documentation technique complète** (wiki lisible sur GitHub),
-5. des **tâches VS Code**, une **CI GitHub Actions** et une **suite de tests complète**.
+1. a **server** (chat, admin API, and web dashboard),
+2. a **terminal client (TUI)** for users,
+3. an **administration web dashboard** (connected users, live statistics, and admin actions),
+4. **complete technical documentation** (a GitHub-readable wiki),
+5. **VS Code tasks**, **GitHub Actions CI**, and a **complete test suite**.
 
-Le projet a aussi une vocation **pédagogique** : le code doit être idiomatique, lisible et commenté là où une notion Rust importante apparaît (ownership, `Arc`, canaux, async, gestion d'erreurs, traits).
-
----
-
-## 0. Règles de travail
-
-- Travaille **par phases** (section 8). À la fin de chaque phase : `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo nextest run --workspace` (ou `cargo test`) doivent passer, puis fais un commit au format **Conventional Commits** (`feat:`, `test:`, `docs:`, `chore:`...).
-- **Versions** : utilise la dernière version stable de chaque dépendance. Ne devine pas les numéros : utilise `cargo add <crate>` (ou `cargo search`) pour obtenir les versions actuelles, et vérifie dans la doc officielle si une API a changé (axum, ratatui et sqlx évoluent vite). Toolchain : **Rust stable récent, edition 2024**, fixée via `rust-toolchain.toml` (avec `rustfmt` et `clippy`).
-- Aucun `unwrap()`/`expect()` dans le code de production hors cas prouvés impossibles (documentés). Pas de `unsafe` (`#![forbid(unsafe_code)]` dans chaque crate).
-- Si une décision d'architecture n'est pas couverte ici, choisis l'option la plus simple et fiable, et **documente-la dans un ADR** (`docs/wiki/ADR/`).
-- Ne laisse aucun `TODO` bloquant, aucune fonctionnalité à moitié finie. Si quelque chose est hors périmètre V1, note-le dans `docs/wiki/Roadmap.md`.
-- Tout doit fonctionner sous Linux, macOS et Windows (sauf mention contraire).
+The project is also **educational**: the code must be idiomatic, readable, and commented where an important Rust concept appears (ownership, `Arc`, channels, async, error handling, and traits).
 
 ---
 
-## 1. Stack technique imposée
+## 0. Working rules
 
-| Besoin | Choix | Justification |
+- Work **in phases** (section 8). At the end of each phase, `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo nextest run --workspace` (or `cargo test`) must pass, followed by a **Conventional Commits** commit (`feat:`, `test:`, `docs:`, `chore:`, ...).
+- **Versions**: use the latest stable version of each dependency. Do not guess version numbers: use `cargo add <crate>` (or `cargo search`) to obtain current versions, and check official documentation when an API may have changed (axum, ratatui, and sqlx evolve quickly). Toolchain: **recent stable Rust, edition 2024**, pinned in `rust-toolchain.toml` (with `rustfmt` and `clippy`).
+- No `unwrap()`/`expect()` in production code except for proven impossible cases (documented). No `unsafe` (`#![forbid(unsafe_code)]` in every crate).
+- If an architecture decision is not covered here, choose the simplest reliable option and **document it in an ADR** (`docs/wiki/ADR/`).
+- Do not leave blocking `TODO`s or half-finished features. If something is out of V1 scope, record it in `docs/wiki/Roadmap.md`.
+- Everything must work on Linux, macOS, and Windows (unless otherwise stated).
+
+---
+
+## 1. Required technology stack
+
+| Requirement | Choice | Rationale |
 |---|---|---|
 | Runtime async | **tokio** | Standard de fait |
-| Serveur HTTP + WebSocket | **axum** (WebSocket natif `axum::extract::ws`) + **tower / tower-http** | Moderne, maintenu par l'équipe tokio, testable avec `tower::ServiceExt` |
-| Client WebSocket (TUI) | **tokio-tungstenite** | Mature, compatible tokio |
-| Sérialisation | **serde** + **serde_json** | Protocole JSON lisible et partagé entre crates |
-| Base de données | **SQLite** via **sqlx** (migrations `sqlx::migrate!`, requêtes runtime ou vérifiées) | Zéro infra, async, fiable |
-| TUI | **ratatui** + **crossterm** | Référence de l'écosystème |
+| HTTP + WebSocket server | **axum** (native `axum::extract::ws` WebSocket) + **tower / tower-http** | Modern, maintained by the Tokio team, testable with `tower::ServiceExt` |
+| WebSocket client (TUI) | **tokio-tungstenite** | Mature, Tokio-compatible |
+| Serialization | **serde** + **serde_json** | Readable JSON protocol shared between crates |
+| Database | **SQLite** through **sqlx** (migrations via `sqlx::migrate!`, runtime or checked queries) | No infrastructure, async, reliable |
+| TUI | **ratatui** + **crossterm** | Ecosystem standard |
 | CLI / config | **clap** (derive, feature `env`) | Standard |
-| Erreurs | **thiserror** (bibliothèques) + **anyhow** (binaires) | Convention reconnue |
-| Logs / métriques | **tracing** + **tracing-subscriber** (JSON en prod, lisible en dev) | Standard |
-| Identifiants | **uuid** (v7) | Triables par date |
-| Dates | **time** ou **chrono** (un seul des deux, justifier dans un ADR) | |
-| Dashboard web | **HTML + CSS + JS vanilla (ES modules)**, **sans étape de build**, servi par axum via **rust-embed** (ou `include_dir`), mise à jour live par **SSE** (`axum::response::sse`). Aucun CDN : toute lib front est vendorisée. | Léger, pas de Node requis |
-| Tests | **cargo-nextest**, **insta** (snapshots), **proptest** (propriétés), **tokio::test**, **tower::ServiceExt::oneshot**, **ratatui `TestBackend`**, **cargo-llvm-cov** (couverture) | |
-| Qualité / sécurité | **rustfmt**, **clippy**, **cargo-deny**, **cargo-audit** (ou deny seul), **typos** | |
-| Conteneur | **Dockerfile multi-stage** (build + image finale minimale non-root) | |
+| Errors | **thiserror** (libraries) + **anyhow** (binaries) | Established convention |
+| Logs / metrics | **tracing** + **tracing-subscriber** (JSON in production, readable in development) | Standard |
+| Identifiers | **uuid** (v7) | Sortable by date |
+| Dates | **time** or **chrono** (choose one and justify it in an ADR) | |
+| Web dashboard | **Plain HTML + CSS + JS (ES modules)**, **no build step**, served by axum through **rust-embed** (or `include_dir`), live updates through **SSE** (`axum::response::sse`). No CDN: vendorize every frontend library. | Lightweight, no Node required |
+| Tests | **cargo-nextest**, **insta** (snapshots), **proptest** (properties), **tokio::test**, **tower::ServiceExt::oneshot**, **ratatui `TestBackend`**, **cargo-llvm-cov** (coverage) | |
+| Quality / security | **rustfmt**, **clippy**, **cargo-deny**, **cargo-audit** (or deny alone), **typos** | |
+| Container | **Multi-stage Dockerfile** (build + minimal non-root final image) | |
 
 ---
 
@@ -51,150 +51,150 @@ Workspace Cargo :
 
 ```
 rustchat/
-├── Cargo.toml                 # [workspace], lints partagés, versions de deps centralisées
+├── Cargo.toml                 # [workspace], shared lints, centralized dependency versions
 ├── rust-toolchain.toml
 ├── deny.toml
 ├── Dockerfile
 ├── README.md
 ├── crates/
-│   ├── common/                # types du protocole, erreurs, validation (aucune I/O)
-│   ├── server/                # binaire + lib : état, chat, API admin, dashboard, DB
+│   ├── common/                # protocol types, errors, validation (no I/O)
+│   ├── server/                # binary + library: state, chat, admin API, dashboard, DB
 │   │   ├── migrations/
-│   │   └── assets/            # dashboard web statique (embarqué dans le binaire)
-│   └── client-tui/            # binaire : client terminal
-├── docs/wiki/                 # documentation (voir section 6)
+│   │   └── assets/            # static web dashboard (embedded in the binary)
+│   └── client-tui/            # binary: terminal client
+├── docs/wiki/                 # documentation (see section 6)
 ├── .vscode/                   # tasks, launch, settings, extensions
 └── .github/workflows/         # CI
 ```
 
-Principes :
+Principles:
 
-- `server` est découpé en **bibliothèque** (`lib.rs`, testable) + **binaire** mince (`main.rs`).
-- Un seul processus serveur, **un seul port** (configurable) exposant :
+- `server` is split into a **library** (`lib.rs`, testable) and a thin **binary** (`main.rs`).
+- One server process, exposing **one configurable port**:
   - `GET /ws` : WebSocket du chat,
-  - `/admin` + `/api/admin/*` : dashboard et API (protégés, voir section 4),
-  - `GET /healthz` : santé.
-- **État partagé** : un `AppState` cloné via `Arc`, contenant le registre des connexions, les salons, les compteurs et un `broadcast::Sender<ServerEvent>` d'événements internes. Préfère le **passage de messages (canaux)** au verrouillage large : un `mpsc` borné par client pour l'envoi sortant, un `broadcast` pour les événements. Ne garde jamais un verrou à travers un `.await`.
-- **Backpressure** : canaux bornés ; un client trop lent (canal plein) est déconnecté proprement avec un code explicite.
-- **Arrêt propre** : `tokio::signal` (Ctrl+C / SIGTERM) → `axum::serve(...).with_graceful_shutdown`, fermeture des WebSockets avec un message d'adieu, flush de la DB.
+  - `/admin` + `/api/admin/*`: dashboard and API (protected, see section 4),
+  - `GET /healthz`: health check.
+- **Shared state**: an `AppState` cloned through `Arc`, containing the connection registry, rooms, counters, and an internal-events `broadcast::Sender<ServerEvent>`. Prefer **message passing (channels)** over broad locking: one bounded `mpsc` channel per client for outbound messages, and a `broadcast` channel for events. Never hold a lock across `.await`.
+- **Backpressure**: channels are bounded; a slow client (full channel) is cleanly disconnected with an explicit code.
+- **Graceful shutdown**: `tokio::signal` (Ctrl+C / SIGTERM) -> `axum::serve(...).with_graceful_shutdown`, close WebSockets with a farewell message, and flush the database.
 
 ---
 
-## 3. Protocole de chat (crate `common`)
+## 3. Chat protocol (`common` crate)
 
-Messages JSON sur WebSocket, enums `serde` taggés (`#[serde(tag = "type", rename_all = "snake_case")]`). Définis-les dans `common` avec une **version de protocole** (`PROTOCOL_VERSION`) échangée au handshake.
+Use JSON messages over WebSocket with tagged `serde` enums (`#[serde(tag = "type", rename_all = "snake_case")]`). Define them in `common` with a **protocol version** (`PROTOCOL_VERSION`) exchanged during the handshake.
 
-**Client → Serveur** : `Hello { protocol, nickname }`, `Join { room }`, `Leave { room }`, `Say { room, text }`, `Nick { nickname }`, `ListRooms`, `ListUsers { room }`, `Ping`.
+**Client -> Server**: `Hello { protocol, nickname }`, `Join { room }`, `Leave { room }`, `Say { room, text }`, `Nick { nickname }`, `ListRooms`, `ListUsers { room }`, `Ping`.
 
-**Serveur → Client** : `Welcome { user_id, protocol, motd }`, `Message { id, room, from, text, ts }`, `System { room?, text, ts }`, `UserJoined/UserLeft { room, nickname }`, `NickChanged { old, new }`, `Rooms { rooms }`, `Users { room, users }`, `Error { code, message }`, `Kicked { reason }`, `Announcement { text, ts }`, `Pong`.
+**Server -> Client**: `Welcome { user_id, protocol, motd }`, `Message { id, room, from, text, ts }`, `System { room?, text, ts }`, `UserJoined/UserLeft { room, nickname }`, `NickChanged { old, new }`, `Rooms { rooms }`, `Users { room, users }`, `Error { code, message }`, `Kicked { reason }`, `Announcement { text, ts }`, `Pong`.
 
-Règles de validation (centralisées dans `common`, testées avec proptest) :
+Validation rules (centralized in `common`, tested with proptest):
 
-- pseudo : 2 à 24 caractères, `[A-Za-z0-9_-]`, unique (insensible à la casse) ;
-- nom de salon : 1 à 32 caractères, `[a-z0-9_-]`, salon par défaut `general` ;
-- message : 1 à 2000 caractères, trim, pas de caractères de contrôle ;
-- taille max d'une trame WebSocket : 8 Kio ;
-- **rate limiting** par connexion (ex. 5 messages / 3 s, configurable) avec erreur `rate_limited`.
+- nickname: 2 to 24 characters, `[A-Za-z0-9_-]`, unique (case-insensitive);
+- room name: 1 to 32 characters, `[a-z0-9_-]`, default room `general`;
+- message: 1 to 2000 characters, trimmed, no control characters;
+- maximum WebSocket frame size: 8 KiB;
+- per-connection **rate limiting** (for example 5 messages / 3 s, configurable) with a `rate_limited` error.
 
 ---
 
-## 4. Fonctionnalités serveur V1
+## 4. V1 server features
 
 **Chat**
-- Connexion avec pseudo unique, salons multiples créés à la volée, diffusion par salon.
-- Historique : les 50 derniers messages d'un salon sont renvoyés au `Join` (persistés en SQLite).
-- Commandes côté client (`/nick`, `/join`, `/leave`, `/rooms`, `/users`, `/quit`, `/help`) traduites en messages de protocole.
-- Heartbeat : ping/pong, déconnexion des clients inactifs (timeout configurable).
+- Connection with a unique nickname, multiple rooms created on demand, and per-room broadcasting.
+- History: the last 50 messages in a room are returned on `Join` (persisted in SQLite).
+- Client commands (`/nick`, `/join`, `/leave`, `/rooms`, `/users`, `/quit`, `/help`) translated into protocol messages.
+- Heartbeat: ping/pong and disconnection of inactive clients (configurable timeout).
 
-**Persistance (SQLite + migrations)**
-- Tables : `messages`, `connection_log` (connexion/déconnexion, IP, durée), `rooms`.
-- Pool sqlx, écriture des messages **asynchrone** via une tâche dédiée (ne bloque pas le chemin chaud).
-- Rétention configurable (purge des anciens messages).
+**Persistence (SQLite + migrations)**
+- Tables: `messages`, `connection_log` (connect/disconnect, IP, duration), and `rooms`.
+- sqlx pool, with **asynchronous** message writes through a dedicated task (does not block the hot path).
+- Configurable retention (purge old messages).
 
-**API admin (JSON) — protégée par jeton**
-- Authentification : en-tête `Authorization: Bearer <ADMIN_TOKEN>` (variable d'environnement ; refus de démarrer le dashboard si absent ou < 16 caractères). Comparaison en **temps constant**. Le dashboard demande le jeton à l'ouverture et le garde en `sessionStorage`.
-- `GET /api/admin/stats` : uptime, utilisateurs connectés, salons actifs, messages total / par minute (fenêtre glissante), pic de connexions, octets échangés, version.
-- `GET /api/admin/users` : pseudo, id, IP, date de connexion, salons, nombre de messages.
-- `GET /api/admin/rooms` : nom, nombre d'utilisateurs, nombre de messages.
-- `GET /api/admin/connections?limit=` : historique des connexions.
-- `POST /api/admin/users/{id}/kick` : expulse (message `Kicked`).
-- `POST /api/admin/announce` : annonce diffusée à tous.
-- `GET /api/admin/events` : flux **SSE** des événements en temps réel (join, leave, message count, kick...). Le jeton passe par en-tête (utiliser `fetch` + lecture de flux côté JS, pas `EventSource` qui ne gère pas les en-têtes) ou par un ticket court à usage unique — documente le choix dans un ADR.
-- Erreurs d'API au format cohérent `{ "error": { "code": "...", "message": "..." } }`.
+**Admin API (JSON) - token protected**
+- Authentication: `Authorization: Bearer <ADMIN_TOKEN>` header (environment variable; refuse to start the dashboard if missing or shorter than 16 characters). Use **constant-time** comparison. The dashboard requests the token on open and stores it in `sessionStorage`.
+- `GET /api/admin/stats`: uptime, connected users, active rooms, total messages / messages per minute (sliding window), connection peak, bytes exchanged, and version.
+- `GET /api/admin/users`: nickname, id, IP, connection date, rooms, and message count.
+- `GET /api/admin/rooms`: name, user count, and message count.
+- `GET /api/admin/connections?limit=`: connection history.
+- `POST /api/admin/users/{id}/kick`: kicks a user (with a `Kicked` message).
+- `POST /api/admin/announce`: announcement broadcast to everyone.
+- `GET /api/admin/events`: **SSE** stream of real-time events (join, leave, message count, kick, ...). Pass the token in a header (use `fetch` and read the stream in JS, not `EventSource`, which cannot set headers) or use a short single-use ticket; document the choice in an ADR.
+- API errors use the consistent format `{ "error": { "code": "...", "message": "..." } }`.
 
-**Configuration** (clap + variables d'environnement, avec valeurs par défaut) : adresse/port, `ADMIN_TOKEN`, `DATABASE_URL`, niveaux de log, limites (rate limit, taille, timeout), rétention. Fournis un `.env.example`.
+**Configuration** (clap plus environment variables, with defaults): address/port, `ADMIN_TOKEN`, `DATABASE_URL`, log levels, limits (rate limit, size, timeout), and retention. Provide a `.env.example`.
 
 ---
 
 ## 5. Clients
 
-### 5.1 Client TUI (`client-tui`, ratatui + crossterm)
-- Arguments : `--server ws://host:port/ws`, `--nick`, `--room`.
-- Disposition : zone de messages (défilement, couleurs par pseudo stables, horodatage), liste des utilisateurs du salon, liste/onglets des salons, champ de saisie avec curseur et édition basique (flèches, Début/Fin, suppression), barre d'état (connecté / reconnexion, latence).
-- **Architecture** : boucle d'événements unique (`tokio::select!`) fusionnant entrées clavier, messages réseau et tick ; état de l'application séparé du rendu (pattern Elm : `AppState`, `Action`, `update()`, `view()`) pour rendre `update()` testable sans terminal.
-- Reconnexion automatique avec backoff exponentiel.
-- Restauration correcte du terminal à la sortie, **y compris en cas de panic** (hook de panic).
-- Raccourcis : `Entrée` envoyer, `Tab` changer de salon, `PgUp/PgDn` défiler, `Ctrl+C`/`/quit` quitter.
+### 5.1 TUI client (`client-tui`, ratatui + crossterm)
+- Arguments: `--server ws://host:port/ws`, `--nick`, `--room`.
+- Layout: message area (scrolling, stable per-nickname colors, timestamps), room user list, room list/tabs, input field with cursor and basic editing (arrows, Home/End, delete), status bar (connected / reconnecting, latency).
+- **Architecture**: one event loop (`tokio::select!`) combining keyboard input, network messages, and ticks; application state separated from rendering (Elm pattern: `AppState`, `Action`, `update()`, `view()`) so `update()` can be tested without a terminal.
+- Automatic reconnection with exponential backoff.
+- Correct terminal restoration on exit, **including panics** (panic hook).
+- Shortcuts: `Enter` send, `Tab` switch room, `PgUp/PgDn` scroll, `Ctrl+C`/`/quit` quit.
 
 ### 5.2 Dashboard web (`crates/server/assets/`)
-- Page unique, responsive, thème clair/sombre (`prefers-color-scheme`), accessible (contrastes, navigation clavier, `aria-live` pour les mises à jour).
-- Écran de connexion (saisie du jeton) puis vues : **Vue d'ensemble** (cartes de stats + graphique de messages/minute dessiné en SVG ou canvas, sans dépendance lourde), **Utilisateurs** (tableau triable/filtrable, bouton Kick avec confirmation), **Salons**, **Historique des connexions**, **Journal d'événements live**, formulaire d'**annonce**.
-- Mise à jour en temps réel via le flux SSE, avec reconnexion automatique et indicateur d'état.
-- Aucun secret en dur, échappement systématique du contenu utilisateur (pas de `innerHTML` avec des données non assainies) et **en-têtes de sécurité** (CSP stricte, `X-Content-Type-Options`, `Referrer-Policy`).
+- Single responsive page, light/dark theme (`prefers-color-scheme`), accessible (contrast, keyboard navigation, `aria-live` for updates).
+- Login screen (token input), then views: **Overview** (stat cards and messages/minute chart drawn in SVG or canvas, without a heavy dependency), **Users** (sortable/filterable table, Kick button with confirmation), **Rooms**, **Connection history**, **Live event log**, and **Announcement** form.
+- Real-time updates through SSE, with automatic reconnection and a status indicator.
+- No hard-coded secrets, systematic escaping of user content (no `innerHTML` with unsanitized data), and **security headers** (strict CSP, `X-Content-Type-Options`, `Referrer-Policy`).
 
 ---
 
-## 6. Documentation (wiki GitHub)
+## 6. Documentation (GitHub wiki)
 
-Rédige tout en **français**, dans `docs/wiki/`, au format compatible **GitHub Wiki** (fichiers `.md` à plat + `Home.md` + `_Sidebar.md` + `_Footer.md`), avec des **diagrammes Mermaid** (rendus nativement par GitHub). Ajoute dans le README un lien vers chaque page et une section « Publier le wiki » expliquant comment pousser `docs/wiki/` vers `<repo>.wiki.git` (et fournis un workflow GitHub Actions optionnel qui le fait automatiquement).
+Write everything in **English**, in `docs/wiki/`, using the **GitHub Wiki** compatible format (flat `.md` files plus `Home.md`, `_Sidebar.md`, and `_Footer.md`), with **Mermaid diagrams** (rendered natively by GitHub). Add a link to every page in the README and a "Publish the wiki" section explaining how to push `docs/wiki/` to `<repo>.wiki.git` (and provide an optional GitHub Actions workflow that does this automatically).
 
 Pages minimales :
 
-1. `Home.md` : présentation, captures/schémas, démarrage en 5 minutes.
-2. `Architecture.md` : vue d'ensemble, diagrammes de composants et de séquence (connexion, envoi de message, kick), flux de données, modèle de concurrence.
-3. `Protocole.md` : spécification complète du protocole (tous les messages, exemples JSON, codes d'erreur, règles de validation, versionnage).
-4. `API-Admin.md` : chaque endpoint (méthode, chemin, auth, corps, réponses, exemples `curl`), format SSE.
-5. `Dashboard.md` : guide d'utilisation et structure du code front.
-6. `Client-TUI.md` : usage, raccourcis, architecture (Elm-like), tests.
-7. `Base-de-donnees.md` : schéma (diagramme ER Mermaid), migrations, rétention.
-8. `Configuration.md` : toutes les options et variables d'environnement.
-9. `Securite.md` : modèle de menace, authentification admin, rate limiting, validation, durcissement, limites connues.
-10. `Tests.md` : stratégie (pyramide), comment lancer chaque type de test, couverture, snapshots.
-11. `Developpement.md` : prérequis, build, tâches VS Code, conventions de code et de commit, debug, ajout d'un message au protocole pas à pas.
-12. `Deploiement.md` : binaire, Docker, reverse proxy (TLS via Caddy/nginx avec exemple), systemd.
-13. `Concepts-Rust.md` : **page pédagogique** qui relie chaque notion Rust (ownership, `Arc`, `mpsc`/`broadcast`, `select!`, traits, `thiserror`, enums serde) à l'endroit précis du code où elle est utilisée, avec liens vers les fichiers.
-14. `Roadmap.md` : pistes V2 (comptes + Argon2, messages privés, TLS natif, métriques Prometheus, client web, E2E).
-15. `ADR/` : décisions d'architecture numérotées (`0001-...md`) : WebSocket vs TCP brut, canaux vs verrous, SSE, SQLite/sqlx, choix de la lib de dates, auth admin.
+1. `Home.md`: overview, screenshots/diagrams, five-minute start.
+2. `Architecture.md`: overview, component and sequence diagrams (connection, message sending, kick), data flow, concurrency model.
+3. `Protocol.md`: complete protocol specification (all messages, JSON examples, error codes, validation rules, versioning).
+4. `Admin-API.md`: every endpoint (method, path, auth, body, responses, `curl` examples), SSE format.
+5. `Dashboard.md`: usage guide and frontend code structure.
+6. `Client-TUI.md`: usage, shortcuts, Elm-like architecture, and tests.
+7. `Database.md`: schema (Mermaid ER diagram), migrations, retention.
+8. `Configuration.md`: all options and environment variables.
+9. `Security.md`: threat model, admin authentication, rate limiting, validation, hardening, known limitations.
+10. `Tests.md`: strategy (pyramid), how to run each test type, coverage, snapshots.
+11. `Development.md`: prerequisites, build, VS Code tasks, coding and commit conventions, debugging, step-by-step protocol message addition.
+12. `Deployment.md`: binary, Docker, reverse proxy (TLS through Caddy/nginx with an example), systemd.
+13. `Rust-Concepts.md`: **educational page** connecting each Rust concept (ownership, `Arc`, `mpsc`/`broadcast`, `select!`, traits, `thiserror`, serde enums) to the exact code location where it is used, with links to files.
+14. `Roadmap.md`: V2 ideas (accounts + Argon2, private messages, native TLS, Prometheus metrics, web client, E2E).
+15. `ADR/`: numbered architecture decisions (`0001-...md`): WebSocket vs raw TCP, channels vs locks, SSE, SQLite/sqlx, date library choice, admin auth.
 
-Chaque item public Rust doit avoir une **doc rustdoc** (`#![warn(missing_docs)]` sur `common`), et `cargo doc --no-deps --workspace` doit passer sans warning.
-
----
-
-## 7. Tests (complets)
-
-Objectif : **couverture ≥ 80 %** sur `common` et `server`, ≥ 60 % sur la logique de `client-tui` (hors I/O terminal). Rapport via `cargo llvm-cov`.
-
-- **Unitaires** : validation (pseudo, salon, message), rate limiter (avec temps contrôlé via `tokio::time::pause`), registre d'utilisateurs, calcul des stats (fenêtre glissante), `update()` du TUI, parsing des commandes `/...`.
-- **Propriétés (proptest)** : aller-retour sérialisation/désérialisation de tous les messages du protocole ; la validation n'accepte jamais d'entrée hors règles ; aucun panic sur entrées arbitraires.
-- **Intégration serveur** : démarrer le serveur sur un **port aléatoire (`:0`)** avec une **DB SQLite en mémoire/temporaire**, connecter de vrais clients `tokio-tungstenite`, et vérifier : handshake, pseudo dupliqué refusé, diffusion par salon, isolation entre salons, historique au join, changement de pseudo, rate limiting, message trop gros, heartbeat/timeout, déconnexion propre, client lent déconnecté, arrêt gracieux, persistance après redémarrage.
-- **API admin** : via `tower::ServiceExt::oneshot` : 401 sans jeton / mauvais jeton, stats cohérentes avec l'état réel, kick effectif (le client reçoit `Kicked` et est déconnecté), annonce reçue par tous, flux SSE émettant les événements attendus.
-- **Snapshots (insta)** : rendu du TUI avec `TestBackend` (écran vide, conversation, liste d'utilisateurs, état de reconnexion) ; réponses JSON de l'API.
-- **Concurrence** : test de charge léger (ex. 200 clients simulés envoyant des messages) vérifiant l'absence de perte/doublon et de deadlock, avec timeout global. Tests stables, **sans `sleep` arbitraire** (utilise des signaux, `timeout`, `pause`).
-- **Front** : tests JS minimaux du module d'échappement/formatage (via `node --test` si Node est disponible, sinon test d'intégration vérifiant les en-têtes et le contenu servi). Ne rends pas Node obligatoire pour construire le projet.
-- **Qualité** : `cargo deny check`, `cargo doc`, `typos`.
+Every public Rust item must have **rustdoc** (`#![warn(missing_docs)]` on `common`), and `cargo doc --no-deps --workspace` must pass without warnings.
 
 ---
 
-## 8. Phases de livraison
+## 7. Tests (complete)
 
-1. **Fondations** : workspace, toolchain, lints, `common` (protocole + validation + tests), CI de base, `.vscode`.
-2. **Serveur chat** : WebSocket, état, salons, canaux, rate limit, heartbeat, arrêt gracieux + tests d'intégration.
-3. **Persistance** : sqlx, migrations, historique, journal de connexions, rétention + tests.
-4. **API admin + stats** : auth, endpoints, SSE, sécurité HTTP + tests.
-5. **Dashboard web** : toutes les vues, temps réel, accessibilité.
-6. **Client TUI** : architecture Elm-like, rendu, reconnexion, tests snapshots.
-7. **Documentation** : toutes les pages du wiki, diagrammes, README, rustdoc.
-8. **Finition** : Dockerfile, couverture, audit sécurité, nettoyage, vérification de bout en bout (section 10).
+Target **coverage >= 80%** for `common` and `server`, and >= 60% for `client-tui` logic (excluding terminal I/O). Report through `cargo llvm-cov`.
+
+- **Unit**: validation (nickname, room, message), rate limiter (with controlled time through `tokio::time::pause`), user registry, stats calculation (sliding window), TUI `update()`, and `/...` command parsing.
+- **Properties (proptest)**: serialization/deserialization round trip for every protocol message; validation never accepts input outside the rules; no panic on arbitrary input.
+- **Server integration**: start the server on a **random port (`:0`)** with an **in-memory or temporary SQLite DB**, connect real `tokio-tungstenite` clients, and verify: handshake, duplicate nickname rejection, room broadcasting, room isolation, history on join, nickname changes, rate limiting, oversized messages, heartbeat/timeout, clean disconnect, slow-client disconnect, graceful shutdown, and persistence after restart.
+- **Admin API**: through `tower::ServiceExt::oneshot`: 401 without a token / with a bad token, stats consistent with actual state, effective kick (client receives `Kicked` and disconnects), announcement received by everyone, and SSE stream emitting expected events.
+- **Snapshots (insta)**: TUI rendering with `TestBackend` (empty screen, conversation, user list, reconnecting state); API JSON responses.
+- **Concurrency**: a light load test (for example 200 simulated clients sending messages) verifying no loss/duplicates or deadlocks, with a global timeout. Stable tests, **without arbitrary `sleep`** (use signals, `timeout`, and `pause`).
+- **Frontend**: minimal JS tests for escaping/formatting (through `node --test` if Node is available, otherwise an integration test checking headers and served content). Do not make Node mandatory to build the project.
+- **Quality**: `cargo deny check`, `cargo doc`, `typos`.
+
+---
+
+## 8. Delivery phases
+
+1. **Foundations**: workspace, toolchain, lints, `common` (protocol, validation, tests), basic CI, `.vscode`.
+2. **Chat server**: WebSocket, state, rooms, channels, rate limit, heartbeat, graceful shutdown, and integration tests.
+3. **Persistence**: sqlx, migrations, history, connection log, retention, and tests.
+4. **Admin API and stats**: auth, endpoints, SSE, HTTP security, and tests.
+5. **Web dashboard**: all views, real-time updates, and accessibility.
+6. **TUI client**: Elm-like architecture, rendering, reconnection, and snapshot tests.
+7. **Documentation**: all wiki pages, diagrams, README, and rustdoc.
+8. **Finishing**: Dockerfile, coverage, security audit, cleanup, and end-to-end verification (section 10).
 
 ---
 
@@ -202,39 +202,39 @@ Objectif : **couverture ≥ 80 %** sur `common` et `server`, ≥ 60 % sur la log
 
 ### 9.1 `.vscode/`
 
-- `extensions.json` : rust-analyzer, CodeLLDB, Even Better TOML, crates (ou équivalent), Error Lens, Markdown Preview Mermaid Support, Test Explorer / nextest si dispo.
-- `settings.json` : rust-analyzer avec `check.command = "clippy"`, formatage à l'enregistrement, `files.exclude` pour `target/`.
-- `launch.json` (CodeLLDB) : lancer le serveur (avec variables d'env de dev), lancer le client TUI, déboguer un test.
-- `tasks.json` (toutes avec `problemMatcher: "$rustc"` quand pertinent, regroupées par `group`) :
-  - `build` (par défaut), `build release`
-  - `run server` (dev, `ADMIN_TOKEN` de dev), `run client`, `run 2 clients` (tâche composée)
+- `extensions.json`: rust-analyzer, CodeLLDB, Even Better TOML, crates (or equivalent), Error Lens, Markdown Preview Mermaid Support, Test Explorer / nextest if available.
+- `settings.json`: rust-analyzer with `check.command = "clippy"`, format on save, `files.exclude` for `target/`.
+- `launch.json` (CodeLLDB): launch the server (with development environment variables), launch the TUI client, and debug a test.
+- `tasks.json` (all with `problemMatcher: "$rustc"` where relevant, grouped by `group`):
+  - `build` (default), `build release`
+  - `run server` (development, development `ADMIN_TOKEN`), `run client`, `run 2 clients` (compound task)
   - `test` (nextest), `test: watch` (cargo-watch si dispo), `coverage` (llvm-cov HTML), `snapshots: review` (cargo insta review)
   - `lint` (fmt --check + clippy `-D warnings`), `fmt`, `deny`, `doc` (cargo doc --open), `typos`
-  - `db: migrate`, `db: reset` (supprimer la DB de dev)
-  - `check all` : enchaîne fmt, clippy, tests, doc, deny (équivalent de la CI)
+  - `db: migrate`, `db: reset` (delete the development database)
+  - `check all`: runs fmt, clippy, tests, docs, and deny (CI equivalent)
   - `docker: build`, `docker: run`
-- Fournis aussi un script `scripts/dev.sh` et `scripts/dev.ps1` pour lancer serveur + clients sans VS Code, et un `justfile` miroir des tâches principales.
+- Also provide `scripts/dev.sh` and `scripts/dev.ps1` to launch the server and clients without VS Code, plus a `justfile` mirroring the main tasks.
 
 ### 9.2 CI GitHub Actions
-- Matrice Linux / macOS / Windows pour build + tests ; clippy et fmt sur Linux ; cache `Swatinem/rust-cache` ; `cargo deny` ; couverture publiée en artefact ; `cargo doc` ; build Docker sans push.
-- Workflow de release (sur tag) qui construit les binaires par plateforme et les attache à la release.
-- Dependabot pour cargo et GitHub Actions.
+- Linux / macOS / Windows matrix for build and tests; clippy and fmt on Linux; `Swatinem/rust-cache`; `cargo deny`; coverage published as an artifact; `cargo doc`; Docker build without push.
+- Release workflow (on tag) that builds platform binaries and attaches them to the release.
+- Dependabot for Cargo and GitHub Actions.
 
 ---
 
-## 10. Critères d'acceptation (à vérifier et à consigner dans `docs/wiki/Home.md`)
+## 10. Acceptance criteria (verify and record in `docs/wiki/Home.md`)
 
-- [ ] `cargo build --workspace --release` réussit ; `cargo clippy ... -D warnings`, `cargo fmt --check`, `cargo doc`, `cargo deny check` passent sans erreur.
-- [ ] Tous les tests passent de façon **stable** (lancés 3 fois de suite) ; couverture conforme à la section 7.
-- [ ] Scénario manuel validé : lancer le serveur → ouvrir 3 clients TUI avec des pseudos différents dans 2 salons → échanger des messages → voir les stats évoluer en direct dans le dashboard → kicker un utilisateur depuis le dashboard → envoyer une annonce → redémarrer le serveur et retrouver l'historique.
-- [ ] Le dashboard refuse tout accès sans jeton valide ; aucun contenu utilisateur n'est injecté sans échappement (test XSS avec un pseudo/message contenant `<script>`).
-- [ ] Le wiki s'affiche correctement sur GitHub (liens relatifs valides, diagrammes Mermaid rendus, sidebar fonctionnelle) ; aucun lien mort.
-- [ ] Le projet démarre avec une seule commande documentée (`just dev` ou tâche VS Code « run server ») et via `docker run`.
+- [ ] `cargo build --workspace --release` succeeds; `cargo clippy ... -D warnings`, `cargo fmt --check`, `cargo doc`, and `cargo deny check` pass without errors.
+- [ ] All tests pass **stably** (run three times in a row); coverage meets section 7.
+- [ ] Manual scenario validated: launch the server -> open 3 TUI clients with different nicknames in 2 rooms -> exchange messages -> watch live dashboard stats change -> kick a user from the dashboard -> send an announcement -> restart the server and recover history.
+- [ ] The dashboard rejects access without a valid token; no user content is injected without escaping (XSS test with a nickname/message containing `<script>`).
+- [ ] The wiki renders correctly on GitHub (valid relative links, rendered Mermaid diagrams, functional sidebar); no dead links.
+- [ ] The project starts with one documented command (`just dev` or the VS Code "run server" task) and through `docker run`.
 
 ---
 
 ## 11. Livrable final
 
-À la fin, produis un résumé court contenant : l'arborescence finale, les commandes essentielles, les décisions d'architecture notables (avec renvoi aux ADR), les limites connues et les prochaines étapes recommandées.
+At the end, produce a short summary containing: the final tree, essential commands, notable architecture decisions (with references to ADRs), known limitations, and recommended next steps.
 
-**Commence par la phase 1.** Avant d'écrire du code, affiche un plan détaillé de la phase 1 et signale toute ambiguïté bloquante ; sinon, avance sans attendre de validation.
+**Start with phase 1.** Before writing code, show a detailed phase 1 plan and flag any blocking ambiguity; otherwise proceed without waiting for approval.

@@ -1,10 +1,10 @@
 # RustChat
 
-RustChat est un chat temps reel compose d'un serveur, d'un client terminal et d'un dashboard d'administration. Le projet est construit par phases ; la phase 1 fournit le workspace, le protocole partage et sa validation.
+RustChat is a real-time chat system composed of a server, a terminal client, and an administration dashboard. The project is built in phases; phase 1 provides the workspace, shared protocol, and validation.
 
-## Demarrage
+## Getting started
 
-Prerequis : Rust stable recent avec `rustfmt` et `clippy`.
+Prerequisites: a recent stable Rust toolchain with `rustfmt` and `clippy`.
 
 ```powershell
 cargo build --workspace
@@ -16,11 +16,11 @@ cargo doc --no-deps --workspace
 
 ## Structure
 
-- `crates/common` : protocole JSON versionne et validation sans I/O.
-- `crates/server` : futur serveur HTTP/WebSocket.
-- `crates/client-tui` : futur client terminal.
-- `docs/wiki` : documentation technique du projet.
+- `crates/common`: versioned JSON protocol and validation without I/O.
+- `crates/server`: future HTTP/WebSocket server.
+- `crates/client-tui`: future terminal client.
+- `docs/wiki`: project technical documentation.
 
 ## Phases
 
-La feuille de route complete est decrite dans [les instructions du projet](instructions.md). Les decisions d'architecture seront documentees dans `docs/wiki/ADR/` au fil des phases.
+The complete roadmap is described in the [project instructions](instructions.md). Architecture decisions will be documented in `docs/wiki/ADR/` as the phases progress.

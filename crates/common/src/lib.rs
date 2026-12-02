@@ -1,32 +1,32 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
-//! Types partages et validation du protocole RustChat.
+//! Shared types and validation for the RustChat protocol.
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
-/// Version du protocole echangee lors de la connexion.
+/// Protocol version exchanged during connection.
 pub const PROTOCOL_VERSION: u16 = 1;
-/// Taille maximale d'une trame WebSocket, en octets.
+/// Maximum WebSocket frame size in bytes.
 pub const MAX_FRAME_SIZE: usize = 8 * 1024;
 
-/// Erreurs possibles lors de la validation des donnees utilisateur.
+/// Errors that can occur while validating user data.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ValidationError {
-    /// Le pseudo ne respecte pas les contraintes de longueur ou de caracteres.
+    /// The nickname does not meet the length or character constraints.
     #[error("invalid nickname")]
     InvalidNickname,
-    /// Le nom du salon ne respecte pas les contraintes de longueur ou de caracteres.
+    /// The room name does not meet the length or character constraints.
     #[error("invalid room")]
     InvalidRoom,
-    /// Le message est vide, trop long ou contient un caractere de controle.
+    /// The message is empty, too long, or contains a control character.
     #[error("invalid message")]
     InvalidMessage,
 }
 
-/// Valide un pseudo RustChat.
+/// Validates a RustChat nickname.
 pub fn validate_nickname(value: &str) -> Result<(), ValidationError> {
     validate_ascii_identifier(
         value,
@@ -37,7 +37,7 @@ pub fn validate_nickname(value: &str) -> Result<(), ValidationError> {
     )
 }
 
-/// Valide un nom de salon RustChat.
+/// Validates a RustChat room name.
 pub fn validate_room(value: &str) -> Result<(), ValidationError> {
     validate_ascii_identifier(value, 1, 32, ValidationError::InvalidRoom, |character| {
         character.is_ascii_lowercase()
@@ -46,7 +46,7 @@ pub fn validate_room(value: &str) -> Result<(), ValidationError> {
     })
 }
 
-/// Valide et normalise un message utilisateur.
+/// Validates and normalizes a user message.
 pub fn validate_message(value: &str) -> Result<String, ValidationError> {
     let trimmed = value.trim();
     if trimmed.is_empty()
@@ -72,147 +72,147 @@ fn validate_ascii_identifier(
     Ok(())
 }
 
-/// Message envoye par un client au serveur.
+/// Message sent by a client to the server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMessage {
-    /// Demande l'ouverture d'une session.
+    /// Requests the opening of a session.
     Hello {
-        /// Version du protocole attendue par le client.
+        /// Protocol version expected by the client.
         protocol: u16,
-        /// Pseudo demande par le client.
+        /// Nickname requested by the client.
         nickname: String,
     },
-    /// Rejoint un salon.
+    /// Joins a room.
     Join {
-        /// Nom du salon a rejoindre.
+        /// Name of the room to join.
         room: String,
     },
-    /// Quitte un salon.
+    /// Leaves a room.
     Leave {
-        /// Nom du salon a quitter.
+        /// Name of the room to leave.
         room: String,
     },
-    /// Publie un message dans un salon.
+    /// Publishes a message in a room.
     Say {
-        /// Nom du salon cible.
+        /// Target room name.
         room: String,
-        /// Contenu du message.
+        /// Message content.
         text: String,
     },
-    /// Change de pseudo.
+    /// Changes the nickname.
     Nick {
-        /// Nouveau pseudo demande.
+        /// Requested new nickname.
         nickname: String,
     },
-    /// Demande la liste des salons.
+    /// Requests the list of rooms.
     ListRooms,
-    /// Demande la liste des utilisateurs d'un salon.
+    /// Requests the list of users in a room.
     ListUsers {
-        /// Nom du salon interroge.
+        /// Name of the room to query.
         room: String,
     },
-    /// Verifie que la connexion est vivante.
+    /// Checks that the connection is alive.
     Ping,
 }
 
-/// Message envoye par le serveur a un client.
+/// Message sent by the server to a client.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMessage {
-    /// Confirme l'ouverture d'une session.
+    /// Confirms that a session was opened.
     Welcome {
-        /// Identifiant stable de l'utilisateur.
+        /// Stable user identifier.
         user_id: Uuid,
-        /// Version de protocole acceptee.
+        /// Accepted protocol version.
         protocol: u16,
-        /// Message d'accueil du serveur.
+        /// Server welcome message.
         motd: String,
     },
-    /// Message de conversation.
+    /// Conversation message.
     Message {
-        /// Identifiant unique du message.
+        /// Unique message identifier.
         id: Uuid,
-        /// Salon du message.
+        /// Message room.
         room: String,
-        /// Auteur du message.
+        /// Message author.
         from: String,
-        /// Contenu du message.
+        /// Message content.
         text: String,
-        /// Horodatage ISO 8601 du message.
+        /// Message timestamp in ISO 8601 format.
         ts: String,
     },
-    /// Message systeme, eventuellement associe a un salon.
+    /// System message, optionally associated with a room.
     System {
-        /// Salon concerne, s'il y en a un.
+        /// Affected room, if any.
         room: Option<String>,
-        /// Contenu du message systeme.
+        /// System message content.
         text: String,
-        /// Horodatage ISO 8601.
+        /// Timestamp in ISO 8601 format.
         ts: String,
     },
-    /// Signale l'arrivee d'un utilisateur.
+    /// Signals that a user joined.
     UserJoined {
-        /// Salon rejoint.
+        /// Joined room.
         room: String,
-        /// Pseudo de l'utilisateur arrive.
+        /// Nickname of the user who joined.
         nickname: String,
     },
-    /// Signale le depart d'un utilisateur.
+    /// Signals that a user left.
     UserLeft {
-        /// Salon quitte.
+        /// Left room.
         room: String,
-        /// Pseudo de l'utilisateur parti.
+        /// Nickname of the user who left.
         nickname: String,
     },
-    /// Confirme un changement de pseudo.
+    /// Confirms a nickname change.
     NickChanged {
-        /// Ancien pseudo.
+        /// Previous nickname.
         old: String,
-        /// Nouveau pseudo.
+        /// New nickname.
         new: String,
     },
-    /// Retourne les salons connus.
+    /// Returns the known rooms.
     Rooms {
-        /// Noms des salons connus.
+        /// Names of the known rooms.
         rooms: Vec<String>,
     },
-    /// Retourne les utilisateurs d'un salon.
+    /// Returns the users in a room.
     Users {
-        /// Salon interroge.
+        /// Queried room.
         room: String,
-        /// Pseudos presents dans le salon.
+        /// Nicknames present in the room.
         users: Vec<String>,
     },
-    /// Retourne une erreur protocolaire.
+    /// Returns a protocol error.
     Error {
-        /// Code machine de l'erreur.
+        /// Machine-readable error code.
         code: String,
-        /// Description lisible de l'erreur.
+        /// Human-readable error description.
         message: String,
     },
-    /// Signale l'expulsion du client.
+    /// Signals that the client was kicked.
     Kicked {
-        /// Motif de l'expulsion.
+        /// Reason for the kick.
         reason: String,
     },
-    /// Diffuse une annonce administrative.
+    /// Broadcasts an administrative announcement.
     Announcement {
-        /// Contenu de l'annonce.
+        /// Announcement content.
         text: String,
-        /// Horodatage ISO 8601.
+        /// Timestamp in ISO 8601 format.
         ts: String,
     },
-    /// Reponse au ping applicatif.
+    /// Response to the application-level ping.
     Pong,
 }
 
-/// Encode un message client au format JSON.
+/// Encodes a client message as JSON.
 pub fn encode_client_message(message: &ClientMessage) -> Result<String, serde_json::Error> {
     serde_json::to_string(message)
 }
 
-/// Decode un message client depuis du JSON.
+/// Decodes a client message from JSON.
 pub fn decode_client_message(value: &str) -> Result<ClientMessage, serde_json::Error> {
     serde_json::from_str(value)
 }
