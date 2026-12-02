@@ -1,0 +1,37 @@
+name: Publish wiki
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Require wiki push token
+        env:
+          WIKI_TOKEN: ${{ secrets.WIKI_TOKEN }}
+        run: |
+          if [ -z "$WIKI_TOKEN" ]; then
+            echo "Configure the WIKI_TOKEN repository secret with wiki write access."
+            exit 1
+          fi
+      - name: Publish docs/wiki
+        env:
+          WIKI_TOKEN: ${{ secrets.WIKI_TOKEN }}
+        run: |
+          AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$WIKI_TOKEN" | base64 -w0)"
+          git -c "http.extraheader=$AUTH_HEADER" clone "https://github.com/${GITHUB_REPOSITORY}.wiki.git" wiki
+          rsync -a --delete --exclude='.git/' docs/wiki/ wiki/
+          git -C wiki config user.name "github-actions[bot]"
+          git -C wiki config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C wiki add --all
+          if git -C wiki diff --cached --quiet; then
+            echo "Wiki is already up to date."
+            exit 0
+          fi
+          git -C wiki commit -m "docs: publish RustChat wiki"
+          git -C wiki -c "http.extraheader=$AUTH_HEADER" push origin HEAD:master

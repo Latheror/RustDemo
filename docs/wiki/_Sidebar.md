@@ -1,5 +1,21 @@
-* [Home](Home.md)
-* [Architecture](Architecture.md)
-* [Protocol](Protocole.md)
-* [Development](Developpement.md)
-* [Roadmap](Roadmap.md)
+* [[Home]]
+* [[Architecture]]
+* [[Protocol]]
+* [[Admin-API]]
+* [[Dashboard]]
+* [[Client-TUI]]
+* [[Database]]
+* [[Configuration]]
+* [[Security]]
+* [[Tests]]
+* [[Development]]
+* [[Deployment]]
+* [[Rust-Concepts]]
+* [[Roadmap]]
+* Architecture decisions
+  * [[ADR/0001-WebSocket-vs-TCP]]
+  * [[ADR/0002-Channels-and-Registry]]
+  * [[ADR/0003-SSE-Authentication]]
+  * [[ADR/0004-SQLite-and-SQLx]]
+  * [[ADR/0005-UTC-and-Chrono]]
+  * [[ADR/0006-Admin-Authentication]]
