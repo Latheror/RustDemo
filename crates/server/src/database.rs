@@ -1,9 +1,10 @@
 //! SQLite persistence and its asynchronous write queue.
 
-use std::{str::FromStr, time::Duration};
+use std::{collections::HashMap, str::FromStr, time::Duration};
 
 use chrono::{DateTime, Utc};
 use rustchat_common::ServerMessage;
+use serde::Serialize;
 use sqlx::{SqlitePool, sqlite::SqliteConnectOptions, sqlite::SqlitePoolOptions};
 use tokio::sync::{mpsc, oneshot};
 use tracing::error;
@@ -11,6 +12,23 @@ use uuid::Uuid;
 
 const WRITE_QUEUE_CAPACITY: usize = 1_024;
 const ROOM_HISTORY_LIMIT: i64 = 50;
+
+/// One persisted connection or disconnection record.
+#[derive(Debug, Clone, Serialize)]
+pub struct ConnectionRecord {
+    /// User identifier assigned during the session.
+    pub user_id: String,
+    /// Nickname used when the connection was opened.
+    pub nickname: String,
+    /// Remote IP address, when supplied by the transport.
+    pub ip: Option<String>,
+    /// Connection start time in RFC 3339 format.
+    pub connected_at: String,
+    /// Connection end time in RFC 3339 format, if disconnected.
+    pub disconnected_at: Option<String>,
+    /// Whole connection duration in seconds.
+    pub duration_seconds: Option<i64>,
+}
 
 /// Database pool and asynchronous writer for chat history and connection records.
 #[derive(Clone)]
@@ -169,6 +187,74 @@ impl Database {
                 })
             })
             .collect()
+    }
+
+    /// Returns the total number of messages currently retained in the database.
+    pub async fn total_messages(&self) -> Result<u64, sqlx::Error> {
+        self.flush().await?;
+        let count = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM messages")
+            .fetch_one(&self.pool)
+            .await?;
+        u64::try_from(count).map_err(|error| sqlx::Error::Decode(Box::new(error)))
+    }
+
+    /// Returns persisted message counts by room.
+    pub async fn room_message_counts(&self) -> Result<HashMap<String, u64>, sqlx::Error> {
+        self.flush().await?;
+        let counts = sqlx::query_as::<_, (String, i64)>(
+            "SELECT rooms.name, COUNT(messages.id) FROM rooms \
+             LEFT JOIN messages ON messages.room = rooms.name GROUP BY rooms.name",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        counts
+            .into_iter()
+            .map(|(room, count)| {
+                u64::try_from(count)
+                    .map(|count| (room, count))
+                    .map_err(|error| sqlx::Error::Decode(Box::new(error)))
+            })
+            .collect()
+    }
+
+    /// Returns recent connection records, newest first.
+    pub async fn connection_history(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<ConnectionRecord>, sqlx::Error> {
+        self.flush().await?;
+        let rows = sqlx::query_as::<
+            _,
+            (
+                String,
+                String,
+                Option<String>,
+                String,
+                Option<String>,
+                Option<i64>,
+            ),
+        >(
+            "SELECT user_id, nickname, ip, connected_at, disconnected_at, duration_seconds \
+             FROM connection_log ORDER BY connected_at DESC, id DESC LIMIT ?",
+        )
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(
+                |(user_id, nickname, ip, connected_at, disconnected_at, duration_seconds)| {
+                    ConnectionRecord {
+                        user_id,
+                        nickname,
+                        ip,
+                        connected_at,
+                        disconnected_at,
+                        duration_seconds,
+                    }
+                },
+            )
+            .collect())
     }
 
     /// Waits until all previously queued writes have been attempted.

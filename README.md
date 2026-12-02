@@ -11,6 +11,7 @@ Prerequisites: a recent stable Rust toolchain with `rustfmt` and `clippy`.
 Start the server in PowerShell:
 
 ```powershell
+$env:ADMIN_TOKEN = 'local-rustchat-development-token'
 cargo run -p rustchat-server -- --bind 127.0.0.1:3000
 ```
 

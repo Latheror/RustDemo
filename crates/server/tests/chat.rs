@@ -1,4 +1,4 @@
-use std::{future, time::Duration};
+use std::time::Duration;
 
 use axum::{
     body::Body,
@@ -9,7 +9,7 @@ use rustchat_common::{ClientMessage, PROTOCOL_VERSION, ServerMessage};
 use rustchat_server::{AppState, RateLimit, ServerConfig, database::Database, serve};
 use sqlx::sqlite::SqliteConnectOptions;
 use tempfile::tempdir;
-use tokio::{net::TcpListener, task::JoinHandle, time::timeout};
+use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle, time::timeout};
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async, tungstenite::protocol::Message as ClientFrame,
 };
@@ -20,6 +20,7 @@ type Client = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 struct TestServer {
     url: String,
     task: JoinHandle<std::io::Result<()>>,
+    shutdown: Option<oneshot::Sender<()>>,
 }
 
 impl Drop for TestServer {
@@ -37,10 +38,14 @@ async fn start_server_with_state(state: AppState) -> TestServer {
         .await
         .expect("test listener binds");
     let address = listener.local_addr().expect("test listener has address");
-    let task = tokio::spawn(serve(listener, state, future::pending()));
+    let (shutdown, shutdown_signal) = oneshot::channel();
+    let task = tokio::spawn(serve(listener, state, async move {
+        let _ = shutdown_signal.await;
+    }));
     TestServer {
         url: format!("ws://{address}/ws"),
         task,
+        shutdown: Some(shutdown),
     }
 }
 
@@ -232,4 +237,37 @@ async fn joining_a_room_delivers_persisted_history() {
 
     alice.close(None).await.expect("Alice closes");
     bob.close(None).await.expect("Bob closes");
+}
+
+#[tokio::test]
+async fn graceful_shutdown_sends_farewell_and_closes_clients() {
+    let mut server = start_server(ServerConfig::default()).await;
+    let (mut alice, _) = connect_client(&server.url, "Alice").await;
+    server
+        .shutdown
+        .take()
+        .expect("shutdown signal is available")
+        .send(())
+        .expect("server receives shutdown signal");
+
+    assert!(matches!(
+        receive_until(&mut alice, |message| {
+            matches!(message, ServerMessage::System { text, .. } if text.contains("shutting down"))
+        })
+        .await,
+        ServerMessage::System { .. }
+    ));
+    let close = timeout(
+        Duration::from_secs(2),
+        futures_util::StreamExt::next(&mut alice),
+    )
+    .await
+    .expect("server closes WebSocket")
+    .expect("close frame arrives")
+    .expect("close frame is valid");
+    assert!(matches!(close, ClientFrame::Close(_)));
+    (&mut server.task)
+        .await
+        .expect("server task joins")
+        .expect("server shuts down cleanly");
 }

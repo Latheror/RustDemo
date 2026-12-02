@@ -4,36 +4,46 @@
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    convert::Infallible,
     future::Future,
     net::SocketAddr,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+    },
     time::{Duration, Instant as StdInstant},
 };
 
 use axum::{
     Router,
     extract::{
-        ConnectInfo, State,
+        ConnectInfo, Json, Path, Query, Request, State,
         ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code},
     },
-    response::IntoResponse,
-    routing::get,
+    http::{HeaderValue, StatusCode, header},
+    middleware::{self, Next},
+    response::{
+        IntoResponse, Response,
+        sse::{Event, KeepAlive, Sse},
+    },
+    routing::{get, post},
 };
-use chrono::Utc;
-use futures_util::StreamExt;
+use chrono::{SecondsFormat, Utc};
+use futures_util::{Stream, StreamExt, stream};
 pub mod database;
-use database::Database;
+use database::{ConnectionRecord, Database};
 use rustchat_common::{
     ClientMessage, MAX_FRAME_SIZE, PROTOCOL_VERSION, ServerMessage, validate_message,
     validate_nickname, validate_room,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use subtle::ConstantTimeEq;
 use tokio::{
     net::TcpListener,
-    sync::{RwLock, mpsc, watch},
+    sync::{RwLock, broadcast, mpsc, watch},
     time::{self, MissedTickBehavior},
 };
-use tracing::{debug, warn};
+use tracing::{debug, error, warn};
 use uuid::Uuid;
 
 const OUTBOUND_CAPACITY: usize = 64;
@@ -90,6 +100,13 @@ struct Inner {
     registry: RwLock<Registry>,
     config: ServerConfig,
     database: Option<Database>,
+    admin_token: Option<Arc<str>>,
+    events: broadcast::Sender<ServerEvent>,
+    started_at: StdInstant,
+    message_times: tokio::sync::Mutex<VecDeque<StdInstant>>,
+    messages_since_start: AtomicU64,
+    bytes_exchanged: AtomicU64,
+    connection_peak: AtomicUsize,
 }
 
 #[derive(Default)]
@@ -102,11 +119,20 @@ struct ClientRecord {
     nickname: String,
     rooms: HashSet<String>,
     outbound: mpsc::Sender<Outbound>,
-    close: watch::Sender<Option<String>>,
+    close: watch::Sender<Option<CloseRequest>>,
+    ip: Option<String>,
+    connected_at: String,
+    message_count: u64,
 }
 
 enum Outbound {
     Message(ServerMessage),
+}
+
+#[derive(Clone)]
+struct CloseRequest {
+    reason: String,
+    final_message: Option<ServerMessage>,
 }
 
 #[derive(Clone)]
@@ -121,36 +147,196 @@ struct HealthResponse {
     status: &'static str,
 }
 
+/// An event published to authenticated administration clients.
+#[derive(Debug, Clone, Serialize)]
+pub struct ServerEvent {
+    /// Event type used as the SSE event name.
+    pub kind: String,
+    /// Event-specific JSON payload.
+    pub data: serde_json::Value,
+    /// Event creation time in RFC 3339 format.
+    pub ts: String,
+}
+
+#[derive(Debug, Serialize)]
+struct AdminStats {
+    uptime_seconds: u64,
+    connected_users: usize,
+    active_rooms: usize,
+    total_messages: u64,
+    messages_per_minute: u64,
+    connection_peak: usize,
+    bytes_exchanged: u64,
+    version: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+struct AdminUser {
+    id: Uuid,
+    nickname: String,
+    ip: Option<String>,
+    connected_at: String,
+    rooms: Vec<String>,
+    message_count: u64,
+}
+
+#[derive(Debug, Serialize)]
+struct AdminRoom {
+    name: String,
+    user_count: usize,
+    message_count: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct AnnouncementRequest {
+    text: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ConnectionQuery {
+    limit: Option<u32>,
+}
+
+#[derive(Debug, Serialize)]
+struct ErrorBody {
+    code: &'static str,
+    message: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+struct ErrorEnvelope {
+    error: ErrorBody,
+}
+
+#[derive(Debug)]
+struct ApiError {
+    status: StatusCode,
+    code: &'static str,
+    message: &'static str,
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (
+            self.status,
+            Json(ErrorEnvelope {
+                error: ErrorBody {
+                    code: self.code,
+                    message: self.message,
+                },
+            }),
+        )
+            .into_response()
+    }
+}
+
+impl ApiError {
+    fn unauthorized() -> Self {
+        Self {
+            status: StatusCode::UNAUTHORIZED,
+            code: "unauthorized",
+            message: "A valid admin bearer token is required",
+        }
+    }
+
+    fn unavailable() -> Self {
+        Self {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            code: "admin_unavailable",
+            message: "The requested admin service is not available",
+        }
+    }
+
+    fn internal() -> Self {
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            code: "internal_error",
+            message: "The request could not be completed",
+        }
+    }
+}
+
 impl AppState {
     /// Creates an empty chat server state with its default room.
     pub fn new(config: ServerConfig) -> Self {
-        Self::build(config, None)
+        Self::build(config, None, None)
     }
 
     /// Creates a server state backed by the supplied SQLite database.
     pub fn with_database(config: ServerConfig, database: Database) -> Self {
-        Self::build(config, Some(database))
+        Self::build(config, Some(database), None)
     }
 
-    fn build(config: ServerConfig, database: Option<Database>) -> Self {
+    /// Creates a server with a validated admin bearer token but no database.
+    pub fn with_admin_token(
+        config: ServerConfig,
+        admin_token: String,
+    ) -> Result<Self, &'static str> {
+        if admin_token.chars().count() < 16 {
+            return Err("ADMIN_TOKEN must contain at least 16 characters");
+        }
+        Ok(Self::build(config, None, Some(Arc::from(admin_token))))
+    }
+
+    /// Creates a server with a database and a validated admin bearer token.
+    pub fn with_database_and_admin(
+        config: ServerConfig,
+        database: Database,
+        admin_token: String,
+    ) -> Result<Self, &'static str> {
+        if admin_token.chars().count() < 16 {
+            return Err("ADMIN_TOKEN must contain at least 16 characters");
+        }
+        Ok(Self::build(
+            config,
+            Some(database),
+            Some(Arc::from(admin_token)),
+        ))
+    }
+
+    fn build(
+        config: ServerConfig,
+        database: Option<Database>,
+        admin_token: Option<Arc<str>>,
+    ) -> Self {
         let mut registry = Registry::default();
         registry
             .rooms
             .insert(String::from("general"), HashSet::new());
+        let (events, _) = broadcast::channel(256);
         Self {
             inner: Arc::new(Inner {
                 registry: RwLock::new(registry),
                 config,
                 database,
+                admin_token,
+                events,
+                started_at: StdInstant::now(),
+                message_times: tokio::sync::Mutex::new(VecDeque::new()),
+                messages_since_start: AtomicU64::new(0),
+                bytes_exchanged: AtomicU64::new(0),
+                connection_peak: AtomicUsize::new(0),
             }),
         }
     }
 
-    /// Builds the HTTP router for health checks and WebSocket chat.
+    /// Builds the HTTP router for chat, health checks, and authenticated admin APIs.
     pub fn router(&self) -> Router {
+        let admin_routes = Router::new()
+            .route("/api/admin/stats", get(admin_stats))
+            .route("/api/admin/users", get(admin_users))
+            .route("/api/admin/rooms", get(admin_rooms))
+            .route("/api/admin/connections", get(admin_connections))
+            .route("/api/admin/users/{id}/kick", post(admin_kick))
+            .route("/api/admin/announce", post(admin_announce))
+            .route("/api/admin/events", get(admin_events))
+            .route_layer(middleware::from_fn_with_state(self.clone(), require_admin));
+
         Router::new()
             .route("/healthz", get(health))
             .route("/ws", get(websocket))
+            .merge(admin_routes)
+            .layer(middleware::from_fn(security_headers))
             .with_state(self.clone())
     }
 
@@ -158,7 +344,8 @@ impl AppState {
         &self,
         nickname: String,
         outbound: mpsc::Sender<Outbound>,
-        close: watch::Sender<Option<String>>,
+        close: watch::Sender<Option<CloseRequest>>,
+        ip: String,
     ) -> Result<ClientIdentity, &'static str> {
         let mut registry = self.inner.registry.write().await;
         if registry
@@ -180,8 +367,14 @@ impl AppState {
                 rooms: rooms.clone(),
                 outbound,
                 close,
+                ip: Some(ip),
+                connected_at: Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true),
+                message_count: 0,
             },
         );
+        self.inner
+            .connection_peak
+            .fetch_max(registry.clients.len(), Ordering::Relaxed);
         Ok(ClientIdentity {
             id,
             nickname,
@@ -210,8 +403,18 @@ impl AppState {
                 .collect::<Vec<_>>()
         };
         for (room, nickname, recipients) in notifications {
-            self.send_to(&recipients, ServerMessage::UserLeft { room, nickname })
-                .await;
+            self.send_to(
+                &recipients,
+                ServerMessage::UserLeft {
+                    room: room.clone(),
+                    nickname: nickname.clone(),
+                },
+            )
+            .await;
+            self.publish_event(
+                "user_left",
+                serde_json::json!({ "user_id": id, "room": room, "nickname": nickname }),
+            );
         }
     }
 
@@ -222,7 +425,10 @@ impl AppState {
                 if let Err(error) = client.outbound.try_send(Outbound::Message(message.clone())) {
                     match error {
                         mpsc::error::TrySendError::Full(_) => {
-                            client.close.send_replace(Some(String::from("slow client")));
+                            client.close.send_replace(Some(CloseRequest {
+                                reason: String::from("slow client"),
+                                final_message: None,
+                            }));
                         }
                         mpsc::error::TrySendError::Closed(_) => {
                             debug!(%id, "outbound channel already closed");
@@ -259,9 +465,14 @@ impl AppState {
     async fn shutdown(&self) {
         let registry = self.inner.registry.read().await;
         for client in registry.clients.values() {
-            client
-                .close
-                .send_replace(Some(String::from("server shutting down")));
+            client.close.send_replace(Some(CloseRequest {
+                reason: String::from("server shutting down"),
+                final_message: Some(ServerMessage::System {
+                    room: None,
+                    text: String::from("Server is shutting down."),
+                    ts: Utc::now().to_rfc3339(),
+                }),
+            }));
         }
     }
 
@@ -286,6 +497,311 @@ impl AppState {
             }
         }
     }
+
+    fn publish_event(&self, kind: &str, data: serde_json::Value) {
+        let event = ServerEvent {
+            kind: kind.to_owned(),
+            data,
+            ts: Utc::now().to_rfc3339(),
+        };
+        let _ = self.inner.events.send(event);
+    }
+
+    async fn stats(&self) -> Result<AdminStats, ApiError> {
+        let (connected_users, active_rooms) = {
+            let registry = self.inner.registry.read().await;
+            (
+                registry.clients.len(),
+                registry
+                    .rooms
+                    .values()
+                    .filter(|users| !users.is_empty())
+                    .count(),
+            )
+        };
+        let now = StdInstant::now();
+        let mut message_times = self.inner.message_times.lock().await;
+        while message_times
+            .front()
+            .is_some_and(|sent| now.duration_since(*sent) >= Duration::from_secs(60))
+        {
+            message_times.pop_front();
+        }
+        let messages_per_minute = count_u64(message_times.len());
+        drop(message_times);
+        let total_messages = match &self.inner.database {
+            Some(database) => database.total_messages().await.map_err(|error| {
+                error!(%error, "could not query total message count");
+                ApiError::internal()
+            })?,
+            None => self.inner.messages_since_start.load(Ordering::Relaxed),
+        };
+        Ok(AdminStats {
+            uptime_seconds: self.inner.started_at.elapsed().as_secs(),
+            connected_users,
+            active_rooms,
+            total_messages,
+            messages_per_minute,
+            connection_peak: self.inner.connection_peak.load(Ordering::Relaxed),
+            bytes_exchanged: self.inner.bytes_exchanged.load(Ordering::Relaxed),
+            version: env!("CARGO_PKG_VERSION"),
+        })
+    }
+
+    async fn kick_user(&self, user_id: Uuid, reason: &str) -> bool {
+        let client = {
+            let registry = self.inner.registry.read().await;
+            registry
+                .clients
+                .get(&user_id)
+                .map(|client| (client.nickname.clone(), client.close.clone()))
+        };
+        let Some((nickname, close)) = client else {
+            return false;
+        };
+        close.send_replace(Some(CloseRequest {
+            reason: String::from("kicked by administrator"),
+            final_message: Some(ServerMessage::Kicked {
+                reason: reason.to_owned(),
+            }),
+        }));
+        self.publish_event(
+            "user_kicked",
+            serde_json::json!({ "user_id": user_id, "nickname": nickname, "reason": reason }),
+        );
+        true
+    }
+
+    async fn announce(&self, text: String) {
+        let clients = {
+            let registry = self.inner.registry.read().await;
+            registry.clients.keys().copied().collect::<Vec<_>>()
+        };
+        let message = ServerMessage::Announcement {
+            text: text.clone(),
+            ts: Utc::now().to_rfc3339(),
+        };
+        self.send_to(&clients, message).await;
+        self.publish_event("announcement", serde_json::json!({ "text": text }));
+    }
+}
+
+fn count_u64(value: usize) -> u64 {
+    u64::try_from(value).unwrap_or(u64::MAX)
+}
+
+async fn require_admin(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    let authorized = state
+        .inner
+        .admin_token
+        .as_deref()
+        .zip(request.headers().get(header::AUTHORIZATION))
+        .and_then(|(expected, supplied)| supplied.to_str().ok().map(|value| (expected, value)))
+        .and_then(|(expected, supplied)| {
+            supplied
+                .strip_prefix("Bearer ")
+                .map(|value| (expected, value))
+        })
+        .is_some_and(|(expected, supplied)| {
+            bool::from(expected.as_bytes().ct_eq(supplied.as_bytes()))
+        });
+    if !authorized {
+        return ApiError::unauthorized().into_response();
+    }
+    next.run(request).await
+}
+
+async fn security_headers(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(
+            "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; \
+                 connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+        ),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    response
+}
+
+async fn admin_stats(State(state): State<AppState>) -> Result<Json<AdminStats>, ApiError> {
+    state.stats().await.map(Json)
+}
+
+async fn admin_users(State(state): State<AppState>) -> Json<Vec<AdminUser>> {
+    let registry = state.inner.registry.read().await;
+    let mut users = registry
+        .clients
+        .iter()
+        .map(|(id, client)| {
+            let mut rooms = client.rooms.iter().cloned().collect::<Vec<_>>();
+            rooms.sort();
+            AdminUser {
+                id: *id,
+                nickname: client.nickname.clone(),
+                ip: client.ip.clone(),
+                connected_at: client.connected_at.clone(),
+                rooms,
+                message_count: client.message_count,
+            }
+        })
+        .collect::<Vec<_>>();
+    users.sort_by_key(|user| user.nickname.to_lowercase());
+    Json(users)
+}
+
+async fn admin_rooms(State(state): State<AppState>) -> Result<Json<Vec<AdminRoom>>, ApiError> {
+    let message_counts = match &state.inner.database {
+        Some(database) => database.room_message_counts().await.map_err(|error| {
+            error!(%error, "could not query room message counts");
+            ApiError::internal()
+        })?,
+        None => return Err(ApiError::unavailable()),
+    };
+    let registry = state.inner.registry.read().await;
+    let mut rooms = message_counts
+        .into_iter()
+        .map(|(name, message_count)| {
+            let room = AdminRoom {
+                name: name.clone(),
+                user_count: 0,
+                message_count,
+            };
+            (name, room)
+        })
+        .collect::<HashMap<_, _>>();
+    for (name, members) in &registry.rooms {
+        rooms
+            .entry(name.clone())
+            .or_insert_with(|| AdminRoom {
+                name: name.clone(),
+                user_count: 0,
+                message_count: 0,
+            })
+            .user_count = members.len();
+    }
+    let mut rooms = rooms
+        .into_iter()
+        .map(|(name, mut room)| {
+            room.name = name;
+            room
+        })
+        .collect::<Vec<_>>();
+    rooms.sort_by(|left, right| left.name.cmp(&right.name));
+    Ok(Json(rooms))
+}
+
+async fn admin_connections(
+    State(state): State<AppState>,
+    query: Result<Query<ConnectionQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<Vec<ConnectionRecord>>, ApiError> {
+    let Query(query) = query.map_err(|_| ApiError {
+        status: StatusCode::BAD_REQUEST,
+        code: "invalid_query",
+        message: "The connection-history query is invalid",
+    })?;
+    let limit = query.limit.unwrap_or(100);
+    if !(1..=1_000).contains(&limit) {
+        return Err(ApiError {
+            status: StatusCode::BAD_REQUEST,
+            code: "invalid_limit",
+            message: "The limit must be between 1 and 1000",
+        });
+    }
+    let database = state
+        .inner
+        .database
+        .as_ref()
+        .ok_or_else(ApiError::unavailable)?;
+    database
+        .connection_history(limit)
+        .await
+        .map(Json)
+        .map_err(|error| {
+            error!(%error, "could not query connection history");
+            ApiError::internal()
+        })
+}
+
+async fn admin_kick(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<ActionResponse>, ApiError> {
+    let user_id = Uuid::parse_str(&id).map_err(|_| ApiError {
+        status: StatusCode::BAD_REQUEST,
+        code: "invalid_user_id",
+        message: "The user id is invalid",
+    })?;
+    if !state
+        .kick_user(user_id, "Removed by an administrator")
+        .await
+    {
+        return Err(ApiError {
+            status: StatusCode::NOT_FOUND,
+            code: "user_not_found",
+            message: "The requested user is not connected",
+        });
+    }
+    Ok(Json(ActionResponse { status: "kicked" }))
+}
+
+async fn admin_announce(
+    State(state): State<AppState>,
+    payload: Result<Json<AnnouncementRequest>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<ActionResponse>, ApiError> {
+    let Json(payload) = payload.map_err(|_| ApiError {
+        status: StatusCode::BAD_REQUEST,
+        code: "invalid_json",
+        message: "A valid announcement JSON body is required",
+    })?;
+    let text = validate_message(&payload.text).map_err(|_| ApiError {
+        status: StatusCode::BAD_REQUEST,
+        code: "invalid_announcement",
+        message: "Announcement text must contain 1 to 2000 printable characters",
+    })?;
+    state.announce(text).await;
+    Ok(Json(ActionResponse {
+        status: "announced",
+    }))
+}
+
+async fn admin_events(
+    State(state): State<AppState>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let receiver = state.inner.events.subscribe();
+    let events = stream::unfold(receiver, |mut receiver| async move {
+        let event = match receiver.recv().await {
+            Ok(event) => match serde_json::to_string(&event) {
+                Ok(data) => Event::default().event(event.kind).data(data),
+                Err(error) => {
+                    error!(%error, "could not serialize admin event");
+                    Event::default()
+                        .event("error")
+                        .data("An event could not be serialized")
+                }
+            },
+            Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                Event::default().event("overflow").data(skipped.to_string())
+            }
+            Err(broadcast::error::RecvError::Closed) => return None,
+        };
+        Some((Ok(event), receiver))
+    });
+    Sse::new(events).keep_alive(KeepAlive::default())
+}
+
+#[derive(Debug, Serialize)]
+struct ActionResponse {
+    status: &'static str,
 }
 
 /// Serves HTTP and WebSocket routes until the supplied shutdown future resolves.
@@ -396,8 +912,14 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, remote_addr: Sock
 
     let (outbound_tx, outbound_rx) = mpsc::channel(OUTBOUND_CAPACITY);
     let (close_tx, close_rx) = watch::channel(None);
+    let remote_ip = remote_addr.ip().to_string();
     let identity = match state
-        .register(hello, outbound_tx.clone(), close_tx.clone())
+        .register(
+            hello,
+            outbound_tx.clone(),
+            close_tx.clone(),
+            remote_ip.clone(),
+        )
         .await
     {
         Ok(identity) => identity,
@@ -413,10 +935,14 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, remote_addr: Sock
         database.record_connected(
             identity.id,
             &identity.nickname,
-            Some(remote_addr.ip().to_string()),
+            Some(remote_ip),
             connected_at,
         );
     }
+    state.publish_event(
+        "user_joined",
+        serde_json::json!({ "user_id": identity.id, "nickname": identity.nickname }),
+    );
 
     if outbound_tx
         .send(Outbound::Message(ServerMessage::Welcome {
@@ -472,7 +998,7 @@ async fn run_client(
     state: AppState,
     mut identity: ClientIdentity,
     mut outbound: mpsc::Receiver<Outbound>,
-    mut close: watch::Receiver<Option<String>>,
+    mut close: watch::Receiver<Option<CloseRequest>>,
 ) {
     let mut last_seen = StdInstant::now();
     let mut heartbeat = time::interval_at(
@@ -486,12 +1012,26 @@ async fn run_client(
         tokio::select! {
             changed = close.changed() => {
                 if changed.is_ok() {
-                    let reason = close.borrow_and_update().clone();
-                    if let Some(reason) = reason {
-                        let code = if reason == "slow client" { close_code::POLICY } else { close_code::NORMAL };
+                    let request = close.borrow_and_update().clone();
+                    if let Some(request) = request {
+                        if let Some(message) = request.final_message {
+                            match serde_json::to_string(&message) {
+                                Ok(json) => {
+                                    if let Err(error) = socket.send(Message::Text(json.into())).await {
+                                        debug!(%error, "could not send final WebSocket message");
+                                    }
+                                }
+                                Err(error) => warn!(%error, "could not serialize final WebSocket message"),
+                            }
+                        }
+                        let code = if request.reason == "slow client" || request.reason == "kicked by administrator" {
+                            close_code::POLICY
+                        } else {
+                            close_code::NORMAL
+                        };
                         let frame = CloseFrame {
                             code,
-                            reason: reason.into(),
+                            reason: request.reason.into(),
                         };
                         if let Err(error) = socket.send(Message::Close(Some(frame))).await {
                             debug!(%error, "could not send WebSocket close frame");
@@ -505,6 +1045,7 @@ async fn run_client(
                     Some(Outbound::Message(message)) => {
                         match serde_json::to_string(&message) {
                             Ok(json) => {
+                                state.inner.bytes_exchanged.fetch_add(count_u64(json.len()), Ordering::Relaxed);
                                 if let Err(error) = socket.send(Message::Text(json.into())).await {
                                     debug!(%error, "WebSocket write failed");
                                     break;
@@ -523,6 +1064,7 @@ async fn run_client(
                 match incoming {
                     Some(Ok(Message::Text(text))) => {
                         last_seen = StdInstant::now();
+                        state.inner.bytes_exchanged.fetch_add(count_u64(text.len()), Ordering::Relaxed);
                         if !allow_message(&mut sent_messages, &state.inner.config.rate_limit, StdInstant::now()) {
                             state.send_error(identity.id, "rate_limited", "Too many messages; please slow down").await;
                         } else {
@@ -636,6 +1178,10 @@ async fn handle_client_message(
                         },
                     )
                     .await;
+                state.publish_event(
+                    "user_joined",
+                    serde_json::json!({ "room": room, "nickname": identity.nickname }),
+                );
             }
         }
         ClientMessage::Leave { room } => {
@@ -674,11 +1220,15 @@ async fn handle_client_message(
                 .send_to(
                     &recipients,
                     ServerMessage::UserLeft {
-                        room,
+                        room: room.clone(),
                         nickname: identity.nickname.clone(),
                     },
                 )
                 .await;
+            state.publish_event(
+                "user_left",
+                serde_json::json!({ "room": room, "nickname": identity.nickname }),
+            );
         }
         ClientMessage::Say { room, text } => {
             if !identity.rooms.contains(&room) {
@@ -706,17 +1256,43 @@ async fn handle_client_message(
                 database.record_message(id, &room, &identity.nickname, &text, &ts);
             }
             state
+                .inner
+                .messages_since_start
+                .fetch_add(1, Ordering::Relaxed);
+            state
+                .inner
+                .message_times
+                .lock()
+                .await
+                .push_back(StdInstant::now());
+            {
+                let mut registry = state.inner.registry.write().await;
+                if let Some(client) = registry.clients.get_mut(&identity.id) {
+                    client.message_count = client.message_count.saturating_add(1);
+                }
+            }
+            state
                 .broadcast_room(
                     &room,
                     ServerMessage::Message {
                         id,
                         room: room.clone(),
                         from: identity.nickname.clone(),
-                        text,
+                        text: text.clone(),
                         ts,
                     },
                 )
                 .await;
+            state.publish_event(
+                "message",
+                serde_json::json!({
+                    "id": id,
+                    "room": room,
+                    "from": identity.nickname,
+                    "text": text,
+                    "message_count": state.inner.messages_since_start.load(Ordering::Relaxed)
+                }),
+            );
         }
         ClientMessage::Nick { nickname } => {
             if let Err(error) = validate_nickname(&nickname) {
@@ -759,6 +1335,10 @@ async fn handle_client_message(
                     )
                     .await;
             }
+            state.publish_event(
+                "nickname_changed",
+                serde_json::json!({ "old": previous, "new": nickname }),
+            );
         }
         ClientMessage::ListRooms => {
             let mut rooms = state

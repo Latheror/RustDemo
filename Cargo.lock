@@ -1567,6 +1567,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sqlx",
+ "subtle",
  "tempfile",
  "tokio",
  "tokio-tungstenite 0.30.0",
