@@ -1,0 +1,8 @@
+{
+  "rust-analyzer.check.command": "clippy",
+  "rust-analyzer.check.extraArgs": ["--workspace", "--all-targets", "--", "-D", "warnings"],
+  "editor.formatOnSave": true,
+  "files.exclude": {
+    "**/target": true
+  }
+}

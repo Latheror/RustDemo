@@ -1,0 +1,37 @@
+# Rust build output
+/target/
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+
+# Local development databases
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# Coverage and profiling reports
+/coverage/
+*.profraw
+*.profdata
+
+# Generated test and snapshot artifacts
+/insta-snapshots/
+*.snap.new
+
+# Logs and temporary files
+*.log
+*.tmp
+*.temp
+*.swp
+*.swo
+
+# Operating system files
+.DS_Store
+Thumbs.db
+
+# IDE-local state (keep shared .vscode configuration tracked)
+.vscode/*.local.json
