@@ -2,10 +2,10 @@
 
 use std::{collections::HashMap, str::FromStr, time::Duration};
 
-use chrono::{DateTime, Utc};
 use rustchat_common::ServerMessage;
 use serde::Serialize;
 use sqlx::{SqlitePool, sqlite::SqliteConnectOptions, sqlite::SqlitePoolOptions};
+use time::{Duration as TimeDuration, OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::sync::{mpsc, oneshot};
 use tracing::error;
 use uuid::Uuid;
@@ -90,17 +90,22 @@ impl Database {
         sqlx::migrate!("./migrations").run(&pool).await?;
         sqlx::query("INSERT OR IGNORE INTO rooms (name, created_at) VALUES (?, ?)")
             .bind("general")
-            .bind(Utc::now().to_rfc3339())
+            .bind(crate::timestamp_now())
             .execute(&pool)
             .await?;
 
         let (writer, receiver) = mpsc::channel(WRITE_QUEUE_CAPACITY);
         tokio::spawn(run_writer(pool.clone(), receiver));
         let database = Self { pool, writer };
-        let retention_seconds = i64::try_from(retention.as_secs()).unwrap_or(i64::MAX);
-        let older_than = Utc::now() - chrono::Duration::seconds(retention_seconds);
+        let retention = TimeDuration::try_from(retention)
+            .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+        let older_than = OffsetDateTime::now_utc()
+            .checked_sub(retention)
+            .ok_or_else(|| sqlx::Error::Protocol(String::from("retention range is too large")))?;
         database.enqueue(WriteCommand::Purge {
-            older_than: older_than.to_rfc3339(),
+            older_than: older_than
+                .format(&Rfc3339)
+                .map_err(|error| sqlx::Error::Protocol(error.to_string()))?,
         });
         Ok(database)
     }
@@ -109,7 +114,7 @@ impl Database {
     pub fn record_room(&self, name: &str) {
         self.enqueue(WriteCommand::Room {
             name: name.to_owned(),
-            created_at: Utc::now().to_rfc3339(),
+            created_at: crate::timestamp_now(),
         });
     }
 
@@ -137,27 +142,22 @@ impl Database {
         user_id: Uuid,
         nickname: &str,
         ip: Option<String>,
-        connected_at: DateTime<Utc>,
+        connected_at: &str,
     ) {
         self.enqueue(WriteCommand::Connected {
             user_id: user_id.to_string(),
             nickname: nickname.to_owned(),
             ip,
-            connected_at: connected_at.to_rfc3339(),
+            connected_at: connected_at.to_owned(),
         });
     }
 
     /// Queues a disconnection update for persistence.
-    pub fn record_disconnected(
-        &self,
-        user_id: Uuid,
-        disconnected_at: DateTime<Utc>,
-        duration: Duration,
-    ) {
+    pub fn record_disconnected(&self, user_id: Uuid, disconnected_at: &str, duration: Duration) {
         let duration_seconds = i64::try_from(duration.as_secs()).unwrap_or(i64::MAX);
         self.enqueue(WriteCommand::Disconnected {
             user_id: user_id.to_string(),
-            disconnected_at: disconnected_at.to_rfc3339(),
+            disconnected_at: disconnected_at.to_owned(),
             duration_seconds,
         });
     }

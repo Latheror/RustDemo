@@ -20,6 +20,8 @@ V1 protects administrative actions and dashboard data from unauthenticated HTTP 
 - Outbound and database write queues are bounded. Slow clients are closed; full database queues are logged.
 - SQLite queries use bound parameters; migrations are versioned.
 - Do not expose a SQLite database file to untrusted users.
+- `cargo-deny` ignores `RUSTSEC-2026-0459` for SQLx 0.8's bundled SQLite: that advisory requires an attacker to place a crafted database/WAL pair where the server opens it. RustChat only opens its permission-protected application database; revisit this exception when SQLx supports patched SQLite.
+- Timestamps use the maintained `time` crate; the unmaintained Chrono dependency was removed.
 
 ## Browser hardening
 

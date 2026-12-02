@@ -9,12 +9,13 @@ The server reads command-line options and matching environment variables through
 | `--rate-window-secs` | `RUSTCHAT_RATE_WINDOW_SECS` | `3` | Rolling per-connection rate window; must be positive. |
 | `--heartbeat-interval-secs` | `RUSTCHAT_HEARTBEAT_INTERVAL_SECS` | `20` | Server WebSocket ping interval; must be positive. |
 | `--heartbeat-timeout-secs` | `RUSTCHAT_HEARTBEAT_TIMEOUT_SECS` | `60` | Disconnect timeout; must exceed the ping interval. |
+| — | `RUSTCHAT_TYPING_INTERVAL_MS` | `1000` | Minimum per-connection interval between typing notifications. |
 | `--database-url` | `DATABASE_URL` | `sqlite://rustchat.db` | SQLx SQLite URL. |
 | `--retention-days` | `RUSTCHAT_RETENTION_DAYS` | `30` | Startup message-retention period. |
 | — | `ADMIN_TOKEN` | Required | Admin bearer token, at least 16 characters. |
 | — | `RUST_LOG` | Subscriber default | `tracing-subscriber` filter, e.g. `rustchat_server=info`. |
 
-The TUI accepts `--server` (default `ws://127.0.0.1:3000/ws`), `--nick` (default `Guest`), and `--room` (default `general`). V1 TUI connections use `ws://`; use a supported TLS-capable reverse proxy or a later client version for `wss://`.
+The browser connects to `/ws` on the same origin. During Vite development, `/api`, `/ws`, and `/healthz` proxy to `http://127.0.0.1:3000`. Production serves the built SPA and WebSocket on one origin; use a TLS reverse proxy for public traffic.
 
 Copy `.env.example` to a private environment file and export its values in the shell or your process manager. The Rust executable does not automatically load `.env`.
 

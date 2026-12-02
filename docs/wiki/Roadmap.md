@@ -6,17 +6,17 @@
 - Rooms, nickname changes, rate limiting, heartbeat, and graceful shutdown.
 - SQLite persistence, connection history, message history, and retention.
 - Bearer-protected admin API, statistics, actions, and SSE.
-- Embedded, responsive administration dashboard.
-- Reconnecting Ratatui client with testable state updates.
+- Embedded, responsive React chat and administration SPA.
+- WebSocket typing presence, mobile layouts, and accessible keyboard flows.
 - CI, container packaging, security checks, and coverage reporting are finalized in phase 8.
 
-## V2 ideas
+## Future client ideas
 
+- Native terminal client (the former V1 TUI was removed when the browser became the primary client).
 - Accounts, password hashing with Argon2, and authenticated user sessions.
 - Private messages, message edits, reactions, and moderation audit records.
 - Native TLS for deployments without a reverse proxy.
 - Prometheus metrics and structured audit exports.
-- Browser chat client and mobile-friendly public interface.
 - End-to-end encryption and a threat model for key management.
 - Multi-instance deployment using a shared broker rather than one in-process registry.
 

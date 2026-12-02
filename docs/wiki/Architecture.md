@@ -9,13 +9,13 @@ flowchart TB
     Binary[Server binary<br/>clap configuration and signals]
     Store[(SQLite)]
     Writer[Bounded DB writer task]
-    TUI[rustchat-client-tui<br/>update and view]
+    Web[React SPA<br/>Zustand and TanStack Query]
     Browser[Embedded admin dashboard]
     Common --> Server
-    Common --> TUI
+    Common --> Web
     Binary --> Server
     Server --> Writer --> Store
-    TUI <-->|WebSocket JSON| Server
+    Web <-->|WebSocket JSON| Server
     Browser -->|Bearer REST and SSE| Server
 ```
 
@@ -25,7 +25,7 @@ The server is split into a library (`crates/server/src/lib.rs`) and a small exec
 
 ```mermaid
 sequenceDiagram
-    participant C as TUI
+    participant C as Browser client
     participant S as Axum /ws
     participant R as Registry
     participant DB as SQLite
@@ -58,7 +58,7 @@ sequenceDiagram
 
 `AppState` is an `Arc`-backed cloneable handle. A Tokio `RwLock` protects short registry mutations and snapshots; no lock is held across an `.await`. Each socket has a bounded `mpsc` outbound queue. If a recipient queue is full, a watch signal asks that connection to close rather than allowing unbounded memory growth. Admin events use a bounded Tokio broadcast channel. SQLite writes are sent to a dedicated task through a bounded queue.
 
-The TUI uses an Elm-like cycle: keyboard/network/tick events become `Action`s; `update` changes `AppState` and returns protocol commands; `view` renders the state. The async executable owns the `tokio::select!` event loop and all terminal/network I/O.
+The browser uses Zustand to update chat state in response to protocol messages. React renders the current state; the WebSocket client isolates reconnect/backoff and protocol I/O. TanStack Query owns admin data caching while a fetch-based reader handles SSE.
 
 ## Shutdown
 

@@ -4,16 +4,125 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
-  check:
-    runs-on: ubuntu-latest
+  rust:
+    name: Rust (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Build embedded web app
+        run: |
+          npm ci --prefix web
+          npm run build --prefix web
+      - run: cargo build --workspace --release
+      - run: cargo test --workspace
+
+  web:
+    name: Web checks and Playwright
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci --prefix web
+      - run: npm run format:check --prefix web
+      - run: npm run lint --prefix web
+      - run: npm run typecheck --prefix web
+      - run: npm run test --prefix web
+      - run: npm run build --prefix web
+      - name: Install Playwright browser
+        working-directory: web
+        run: npx playwright install --with-deps chromium
+      - run: cargo build --workspace
+      - run: npm run test:e2e --prefix web
+      - name: Upload Playwright reports and product screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustchat-playwright-${{ runner.os }}
+          path: |
+            web/test-results/
+            web/playwright-report/
+            docs/wiki/assets/*.png
+          if-no-files-found: warn
+
+  quality:
+    name: Rust quality and documentation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci --prefix web
+      - run: npm run build --prefix web
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
       - run: cargo doc --no-deps --workspace
+      - name: Install cargo-deny
+        run: cargo install cargo-deny --version 0.21.0 --locked
+      - name: Install typos
+        run: cargo install typos-cli --version 1.49.0 --locked
+      - run: cargo deny check
+      - run: typos
+
+  coverage:
+    name: Coverage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci --prefix web
+      - run: npm run build --prefix web
+      - uses: taiki-e/install-action@cargo-llvm-cov
+      - run: cargo llvm-cov --workspace --all-targets --html
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rustchat-coverage
+          path: target/llvm-cov/html/
+          if-no-files-found: error
+
+  docker:
+    name: Docker build (no push)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          tags: rustchat:ci

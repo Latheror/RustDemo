@@ -71,7 +71,7 @@ Set restrictive permissions on `/etc/rustchat/rustchat.env`; it contains the adm
 
 ## Containers
 
-Phase 8 adds a multi-stage Dockerfile with a minimal non-root runtime image. The intended interface is:
+The three-stage Dockerfile builds the frontend with Node, builds the Rust server with the generated `web/dist`, and copies only the server binary and CA certificates into a minimal non-root Debian runtime:
 
 ```sh
 docker build -t rustchat:local .
@@ -82,4 +82,4 @@ docker run --rm -p 3000:3000 \
   rustchat:local
 ```
 
-Verify the final Dockerfile's data path and startup defaults before deploying; the SQLite volume must persist across container replacement.
+The image exposes port 3000 and stores SQLite under `/data`. The volume must persist across container replacement. The image build is defined in CI; validate it on a machine with a running Docker daemon before release.

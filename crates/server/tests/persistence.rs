@@ -1,6 +1,5 @@
 use std::time::Duration;
 
-use chrono::Utc;
 use rustchat_server::database::Database;
 use sqlx::sqlite::SqliteConnectOptions;
 use tempfile::tempdir;
@@ -24,7 +23,7 @@ async fn history_survives_restart_is_capped_and_retention_purges_old_messages() 
             "archive",
             "Alice",
             &format!("message {index}"),
-            &Utc::now().to_rfc3339(),
+            "2026-01-01T10:00:00Z",
         );
     }
     database

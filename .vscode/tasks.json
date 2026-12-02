@@ -1,16 +1,197 @@
 {
   "version": "2.0.0",
-  "inputs": [
-    {
-      "id": "rustchatClientNickname",
-      "type": "promptString",
-      "description": "Nickname for this RustChat client",
-      "default": "Guest"
-    }
-  ],
   "tasks": [
     {
+      "label": "web: install",
+      "type": "process",
+      "command": "npm",
+      "args": ["ci"],
+      "options": { "cwd": "${workspaceFolder}/web" },
+      "problemMatcher": []
+    },
+    {
+      "label": "web: dev",
+      "type": "process",
+      "command": "npm",
+      "args": ["run", "dev", "--", "--open"],
+      "options": { "cwd": "${workspaceFolder}/web" },
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "group": "rustchat-web"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "web: build",
+      "type": "process",
+      "command": "npm",
+      "args": ["run", "build"],
+      "options": { "cwd": "${workspaceFolder}/web" },
+      "problemMatcher": []
+    },
+    {
+      "label": "web: test",
+      "type": "process",
+      "command": "npm",
+      "args": ["run", "test"],
+      "options": { "cwd": "${workspaceFolder}/web" },
+      "problemMatcher": []
+    },
+    {
+      "label": "web: e2e",
+      "type": "process",
+      "command": "npm",
+      "args": ["run", "test:e2e"],
+      "options": { "cwd": "${workspaceFolder}/web" },
+      "problemMatcher": []
+    },
+    {
+      "label": "web: lint",
+      "type": "process",
+      "command": "npm",
+      "args": ["run", "lint"],
+      "options": { "cwd": "${workspaceFolder}/web" },
+      "problemMatcher": []
+    },
+    {
+      "label": "web: typecheck",
+      "type": "process",
+      "command": "npm",
+      "args": ["run", "typecheck"],
+      "options": { "cwd": "${workspaceFolder}/web" },
+      "problemMatcher": []
+    },
+    {
       "label": "Start server",
+      "type": "process",
+      "dependsOn": ["web: build"],
+      "dependsOrder": "sequence",
+      "command": "cargo",
+      "args": ["run", "-p", "rustchat-server", "--", "--bind", "127.0.0.1:3000"],
+      "options": {
+        "env": {
+          "ADMIN_TOKEN": "local-rustchat-development-token",
+          "DATABASE_URL": "sqlite://rustchat-dev.db",
+          "RUST_LOG": "rustchat_server=info"
+        }
+      },
+      "isBackground": true,
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "group": "rustchat-server"
+      },
+      "problemMatcher": {
+        "base": "$rustc",
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "^",
+          "endsPattern": "RustChat server is listening"
+        }
+      }
+    },
+    {
+      "label": "dev full",
+      "dependsOn": ["Start server", "web: dev"],
+      "dependsOrder": "sequence",
+      "problemMatcher": []
+    },
+    {
+      "label": "build",
+      "type": "process",
+      "command": "cargo",
+      "args": ["build", "--workspace", "--release"],
+      "dependsOn": ["web: build"],
+      "dependsOrder": "sequence",
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": "$rustc"
+    },
+    {
+      "label": "test",
+      "type": "process",
+      "command": "cargo",
+      "args": ["test", "--workspace"],
+      "dependsOn": ["web: build"],
+      "dependsOrder": "sequence",
+      "group": "test",
+      "problemMatcher": "$rustc"
+    },
+    {
+      "label": "test: watch",
+      "type": "process",
+      "command": "cargo",
+      "args": ["watch", "-x", "test --workspace"],
+      "problemMatcher": "$rustc"
+    },
+    {
+      "label": "fmt",
+      "type": "process",
+      "command": "cargo",
+      "args": ["fmt", "--all"],
+      "problemMatcher": "$rustc"
+    },
+    {
+      "label": "fmt: check",
+      "type": "process",
+      "command": "cargo",
+      "args": ["fmt", "--all", "--", "--check"],
+      "problemMatcher": "$rustc"
+    },
+    {
+      "label": "clippy",
+      "type": "process",
+      "command": "cargo",
+      "args": ["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"],
+      "problemMatcher": "$rustc"
+    },
+    {
+      "label": "lint",
+      "dependsOn": ["fmt: check", "clippy", "web: lint", "web: typecheck"],
+      "dependsOrder": "sequence",
+      "problemMatcher": []
+    },
+    {
+      "label": "doc",
+      "type": "process",
+      "command": "cargo",
+      "args": ["doc", "--no-deps", "--workspace", "--open"],
+      "dependsOn": ["web: build"],
+      "dependsOrder": "sequence",
+      "problemMatcher": "$rustc"
+    },
+    {
+      "label": "deny",
+      "type": "process",
+      "command": "cargo",
+      "args": ["deny", "check"],
+      "problemMatcher": "$rustc"
+    },
+    {
+      "label": "typos",
+      "type": "process",
+      "command": "typos",
+      "args": [],
+      "problemMatcher": []
+    },
+    {
+      "label": "coverage",
+      "type": "process",
+      "command": "cargo",
+      "args": ["llvm-cov", "--workspace", "--all-targets", "--html"],
+      "dependsOn": ["web: build"],
+      "dependsOrder": "sequence",
+      "problemMatcher": "$rustc"
+    },
+    {
+      "label": "snapshots: review",
+      "type": "process",
+      "command": "cargo",
+      "args": ["insta", "review"],
+      "problemMatcher": []
+    },
+    {
+      "label": "db: migrate",
       "type": "process",
       "command": "cargo",
       "args": [
@@ -18,74 +199,66 @@
         "-p",
         "rustchat-server",
         "--",
-        "--bind",
-        "127.0.0.1:3000"
+        "--database-url",
+        "sqlite://rustchat-dev.db",
+        "--migrate-only"
       ],
-      "options": {
-        "env": {
-          "ADMIN_TOKEN": "local-rustchat-development-token",
-          "DATABASE_URL": "sqlite://rustchat-dev.db"
-        }
-      },
-      "presentation": {
-        "reveal": "always",
-        "panel": "dedicated",
-        "group": "rustchat-server"
-      },
       "problemMatcher": "$rustc"
     },
     {
-      "label": "Start client",
+      "label": "db: reset",
       "type": "process",
       "command": "cargo",
       "args": [
         "run",
         "-p",
-        "rustchat-client-tui",
+        "rustchat-server",
         "--",
-        "--server",
-        "ws://127.0.0.1:3000/ws",
-        "--nick",
-        "${input:rustchatClientNickname}",
-        "--room",
-        "general"
+        "--database-url",
+        "sqlite://rustchat-dev.db",
+        "--reset-development-db"
       ],
-      "runOptions": {
-        "instanceLimit": 10
-      },
-      "presentation": {
-        "reveal": "always",
-        "panel": "new",
-        "group": "rustchat-clients",
-        "clear": true
-      },
       "problemMatcher": "$rustc"
     },
     {
-      "label": "build",
-      "type": "shell",
-      "command": "cargo build --workspace",
-      "group": { "kind": "build", "isDefault": true },
-      "problemMatcher": "$rustc"
+      "label": "docker: build",
+      "type": "process",
+      "command": "docker",
+      "args": ["build", "-t", "rustchat:local", "."],
+      "problemMatcher": []
     },
     {
-      "label": "test",
-      "type": "shell",
-      "command": "cargo test --workspace",
-      "group": "test",
-      "problemMatcher": "$rustc"
+      "label": "docker: run",
+      "type": "process",
+      "command": "docker",
+      "args": [
+        "run",
+        "--rm",
+        "-p",
+        "3000:3000",
+        "-e",
+        "ADMIN_TOKEN=local-rustchat-development-token",
+        "-v",
+        "rustchat-data:/data",
+        "rustchat:local"
+      ],
+      "problemMatcher": []
     },
     {
-      "label": "lint",
-      "type": "shell",
-      "command": "cargo fmt --all -- --check; cargo clippy --workspace --all-targets -- -D warnings",
-      "problemMatcher": "$rustc"
-    },
-    {
-      "label": "doc",
-      "type": "shell",
-      "command": "cargo doc --no-deps --workspace",
-      "problemMatcher": "$rustc"
+      "label": "check all",
+      "dependsOn": [
+        "lint",
+        "test",
+        "doc",
+        "deny",
+        "typos",
+        "web: test",
+        "web: e2e",
+        "coverage",
+        "docker: build"
+      ],
+      "dependsOrder": "sequence",
+      "problemMatcher": []
     }
   ]
 }

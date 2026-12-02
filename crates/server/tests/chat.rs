@@ -202,6 +202,48 @@ async fn rate_limit_returns_protocol_error() {
 }
 
 #[tokio::test]
+async fn typing_events_are_rate_limited_and_not_echoed_to_sender() {
+    let server = start_server(ServerConfig::default()).await;
+    let (mut alice, _) = connect_client(&server.url, "Alice").await;
+    let (mut bob, _) = connect_client(&server.url, "Bob").await;
+
+    send(
+        &mut alice,
+        ClientMessage::Typing {
+            room: String::from("general"),
+            is_typing: true,
+        },
+    )
+    .await;
+    assert!(matches!(
+        receive_until(&mut bob, |message| {
+            matches!(message, ServerMessage::Typing { nickname, is_typing: true, .. } if nickname == "Alice")
+        })
+        .await,
+        ServerMessage::Typing { .. }
+    ));
+
+    send(
+        &mut alice,
+        ClientMessage::Typing {
+            room: String::from("general"),
+            is_typing: false,
+        },
+    )
+    .await;
+    assert!(matches!(
+        receive_until(&mut alice, |message| {
+            matches!(message, ServerMessage::Error { code, .. } if code == "rate_limited")
+        })
+        .await,
+        ServerMessage::Error { .. }
+    ));
+
+    alice.close(None).await.expect("Alice closes");
+    bob.close(None).await.expect("Bob closes");
+}
+
+#[tokio::test]
 async fn joining_a_room_delivers_persisted_history() {
     let directory = tempdir().expect("temporary database directory is created");
     let options = SqliteConnectOptions::new()

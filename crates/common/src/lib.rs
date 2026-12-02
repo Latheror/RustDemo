@@ -8,7 +8,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 /// Protocol version exchanged during connection.
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;
 /// Maximum WebSocket frame size in bytes.
 pub const MAX_FRAME_SIZE: usize = 8 * 1024;
 
@@ -114,6 +114,13 @@ pub enum ClientMessage {
     },
     /// Checks that the connection is alive.
     Ping,
+    /// Broadcasts whether this client is typing in a room.
+    Typing {
+        /// Room where the user is composing a message.
+        room: String,
+        /// Whether the typing activity has started or stopped.
+        is_typing: bool,
+    },
 }
 
 /// Message sent by the server to a client.
@@ -205,6 +212,15 @@ pub enum ServerMessage {
     },
     /// Response to the application-level ping.
     Pong,
+    /// Signals that a user started or stopped typing in a room.
+    Typing {
+        /// Room where the user is composing a message.
+        room: String,
+        /// Nickname of the user typing.
+        nickname: String,
+        /// Whether the typing activity has started or stopped.
+        is_typing: bool,
+    },
 }
 
 /// Encodes a client message as JSON.
@@ -244,6 +260,26 @@ mod tests {
         };
         let encoded = encode_client_message(&message).expect("message is serializable");
         assert_eq!(decode_client_message(&encoded).ok(), Some(message));
+    }
+
+    #[test]
+    fn typing_messages_round_trip() {
+        let client = ClientMessage::Typing {
+            room: String::from("general"),
+            is_typing: true,
+        };
+        let json = encode_client_message(&client).expect("typing message serializes");
+        assert_eq!(decode_client_message(&json).ok(), Some(client));
+
+        let server = ServerMessage::Typing {
+            room: String::from("general"),
+            nickname: String::from("Alice"),
+            is_typing: false,
+        };
+        let json = serde_json::to_string(&server).expect("server typing message serializes");
+        let decoded = serde_json::from_str::<ServerMessage>(&json)
+            .expect("server typing message deserializes");
+        assert_eq!(decoded, server);
     }
 
     proptest! {

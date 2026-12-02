@@ -5,7 +5,7 @@
 
 ## Context
 
-RustChat needs an interactive chat transport for both a terminal client and an administration page. The API also needs HTTP endpoints on one configurable port.
+RustChat needs an interactive chat transport for browser clients and an administration page. The API also needs HTTP endpoints on one configurable port.
 
 ## Decision
 

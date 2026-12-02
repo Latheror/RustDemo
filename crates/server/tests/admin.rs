@@ -152,19 +152,27 @@ async fn admin_auth_stats_kick_and_announcement_work_end_to_end() {
     let dashboard = to_bytes(dashboard_response.into_body(), usize::MAX)
         .await
         .expect("dashboard HTML is readable");
-    assert!(String::from_utf8_lossy(&dashboard).contains("RustChat administration"));
+    let dashboard_html = String::from_utf8_lossy(&dashboard);
+    assert!(dashboard_html.contains("RustChat"));
+    assert!(dashboard_html.contains("id=\"root\""));
 
-    let script_response = app
+    let deep_link = app
         .clone()
-        .oneshot(request(Method::GET, "/admin/assets/app.js", None, ""))
+        .oneshot(request(Method::GET, "/rooms/project-design", None, ""))
         .await
-        .expect("dashboard script is served");
-    let script = to_bytes(script_response.into_body(), usize::MAX)
+        .expect("SPA deep link is served");
+    assert_eq!(deep_link.status(), StatusCode::OK);
+    let deep_link_html = to_bytes(deep_link.into_body(), usize::MAX)
         .await
-        .expect("dashboard script is readable");
-    let script = String::from_utf8_lossy(&script);
-    assert!(!script.contains("innerHTML"));
-    assert!(script.contains("sessionStorage"));
+        .expect("deep link HTML is readable");
+    assert!(String::from_utf8_lossy(&deep_link_html).contains("id=\"root\""));
+
+    let missing_asset = app
+        .clone()
+        .oneshot(request(Method::GET, "/assets/missing-file.js", None, ""))
+        .await
+        .expect("missing asset request is handled");
+    assert_eq!(missing_asset.status(), StatusCode::NOT_FOUND);
 
     let bad_token_response = app
         .clone()

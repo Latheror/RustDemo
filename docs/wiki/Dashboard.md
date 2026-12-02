@@ -1,27 +1,21 @@
-# Administration dashboard
+# Admin dashboard
 
-The server embeds its plain HTML, CSS, and ES modules from `crates/server/assets/`; no Node build step, CDN, or remote library is required. Open `http://127.0.0.1:3000/admin`, enter `ADMIN_TOKEN`, and the page checks it against the protected stats endpoint before showing the dashboard.
+The dashboard is the `/admin` route in the React SPA. It keeps the Rust admin API and SSE contract while sharing the chat app's design system, theme controls, typography, and responsive behavior.
 
 ## Views
 
-- **Overview**: connected-user and active-room counts, total messages, messages/minute, connection peak, uptime, bytes, version, and a sampled SVG activity chart.
-- **Users**: filter or sort the connected-user table and kick a user after confirmation.
-- **Rooms**: connected users and retained messages by room.
-- **Connections**: recent connection/disconnection records.
-- **Live events**: join, leave, message, nickname, kick, and announcement events over SSE.
-- **Announcement**: broadcast validated text to all connected clients.
+- **Overview**: uptime, connected users, active rooms, retained messages, messages/minute, connection peak, transferred payload bytes, version, and a real-time SVG trend.
+- **Users**: searchable/sortable sessions with connection address, rooms, message count, and a confirmation dialog for Kick.
+- **Rooms** and **Connections**: persisted room activity and recent connection history.
+- **Live events**: fetch-based SSE stream with automatic reconnect.
+- **Announcement**: validated broadcast message form.
 
-The navigation is keyboard-operable. Layout, contrast, status messages, and the log's `aria-live` region adapt to the system's light/dark preference and smaller screens.
+## Authentication and security
 
-## Authentication and rendering safety
+The login screen verifies the admin bearer token before displaying data. The token stays in tab-scoped `sessionStorage` and is attached to API and SSE fetch requests. No token is put in a URL. User-controlled values are rendered by React as text; raw HTML is never injected.
 
-The login form stores the token in `sessionStorage` for the current browser tab. API calls and the SSE `fetch` stream send it in an `Authorization` header. Sign out clears the value. The page never puts the token in a URL.
+The server provides strict CSP and security headers. Fonts and icons are bundled locally; the page makes no CDN requests. See [[Admin-API]] for endpoint details and [[Security]] for the threat model.
 
-User-controlled values are inserted with `textContent` and DOM node creation, never `innerHTML`. The server sets a restrictive Content Security Policy, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `X-Frame-Options: DENY`.
+## Source and verification
 
-## Source layout
-
-- `index.html`: accessible login, navigation, tables, chart, and forms.
-- `styles.css`: responsive layout and `prefers-color-scheme`.
-- `app.js`: API client, rendering, navigation, polling, and reconnecting SSE reader.
-- `format.js`: pure display helpers with Node tests under `crates/server/tests/frontend/`.
+The admin UI is implemented in `web/src/components/admin/AdminPage.tsx`, with `web/src/api/admin.ts` for typed REST/SSE operations. Testing Library covers the token flow and kick confirmation; Playwright verifies admin announcements and kicking against the real Rust server.

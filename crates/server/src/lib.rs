@@ -20,7 +20,7 @@ use axum::{
         ConnectInfo, Json, Path, Query, Request, State,
         ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code},
     },
-    http::{HeaderValue, StatusCode, header},
+    http::{HeaderValue, StatusCode, Uri, header},
     middleware::{self, Next},
     response::{
         IntoResponse, Response,
@@ -28,10 +28,10 @@ use axum::{
     },
     routing::{get, post},
 };
-use chrono::{SecondsFormat, Utc};
 use futures_util::{Stream, StreamExt, stream};
 use include_dir::{Dir, include_dir};
 pub mod database;
+use ::time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use database::{ConnectionRecord, Database};
 use rustchat_common::{
     ClientMessage, MAX_FRAME_SIZE, PROTOCOL_VERSION, ServerMessage, validate_message,
@@ -48,7 +48,14 @@ use tracing::{debug, error, warn};
 use uuid::Uuid;
 
 const OUTBOUND_CAPACITY: usize = 64;
-static ADMIN_ASSETS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/assets");
+static WEB_DIST: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../../web/dist");
+
+fn timestamp_now() -> String {
+    // The current UTC timestamp is within RFC 3339's representable range.
+    OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .expect("current UTC timestamp is representable as RFC 3339")
+}
 
 /// Per-connection message rate limit.
 #[derive(Debug, Clone)]
@@ -77,6 +84,8 @@ pub struct ServerConfig {
     pub heartbeat_timeout: Duration,
     /// How often the server sends a WebSocket ping.
     pub heartbeat_interval: Duration,
+    /// Minimum time between typing notifications from one connection.
+    pub typing_interval: Duration,
     /// Per-client application-message rate limit.
     pub rate_limit: RateLimit,
 }
@@ -87,6 +96,7 @@ impl Default for ServerConfig {
             hello_timeout: Duration::from_secs(10),
             heartbeat_timeout: Duration::from_secs(60),
             heartbeat_interval: Duration::from_secs(20),
+            typing_interval: Duration::from_secs(1),
             rate_limit: RateLimit::default(),
         }
     }
@@ -142,6 +152,7 @@ struct ClientIdentity {
     id: Uuid,
     nickname: String,
     rooms: HashSet<String>,
+    last_typing_at: Option<StdInstant>,
 }
 
 #[derive(Serialize)]
@@ -337,11 +348,11 @@ impl AppState {
         Router::new()
             .route("/healthz", get(health))
             .route("/ws", get(websocket))
-            .route("/admin", get(dashboard_index))
-            .route("/admin/", get(dashboard_index))
-            .route("/admin/assets/{name}", get(dashboard_asset))
+            .route("/", get(dashboard_index))
+            .route("/assets/{*path}", get(dashboard_asset))
             .merge(admin_routes)
             .layer(middleware::from_fn(security_headers))
+            .fallback(spa_fallback)
             .with_state(self.clone())
     }
 
@@ -373,7 +384,7 @@ impl AppState {
                 outbound,
                 close,
                 ip: Some(ip),
-                connected_at: Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true),
+                connected_at: timestamp_now(),
                 message_count: 0,
             },
         );
@@ -384,6 +395,7 @@ impl AppState {
             id,
             nickname,
             rooms,
+            last_typing_at: None,
         })
     }
 
@@ -456,6 +468,24 @@ impl AppState {
         self.send_to(&recipients, message).await;
     }
 
+    async fn broadcast_room_except(&self, room: &str, excluded: Uuid, message: ServerMessage) {
+        let recipients = {
+            let registry = self.inner.registry.read().await;
+            registry
+                .rooms
+                .get(room)
+                .map(|members| {
+                    members
+                        .iter()
+                        .copied()
+                        .filter(|id| *id != excluded)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        };
+        self.send_to(&recipients, message).await;
+    }
+
     async fn send_error(&self, id: Uuid, code: &str, message: &str) {
         self.send_to(
             &[id],
@@ -475,7 +505,7 @@ impl AppState {
                 final_message: Some(ServerMessage::System {
                     room: None,
                     text: String::from("Server is shutting down."),
-                    ts: Utc::now().to_rfc3339(),
+                    ts: timestamp_now(),
                 }),
             }));
         }
@@ -507,7 +537,7 @@ impl AppState {
         let event = ServerEvent {
             kind: kind.to_owned(),
             data,
-            ts: Utc::now().to_rfc3339(),
+            ts: timestamp_now(),
         };
         let _ = self.inner.events.send(event);
     }
@@ -584,7 +614,7 @@ impl AppState {
         };
         let message = ServerMessage::Announcement {
             text: text.clone(),
-            ts: Utc::now().to_rfc3339(),
+            ts: timestamp_now(),
         };
         self.send_to(&clients, message).await;
         self.publish_event("announcement", serde_json::json!({ "text": text }));
@@ -844,13 +874,20 @@ async fn dashboard_index() -> Response {
     embedded_asset("index.html")
 }
 
-async fn dashboard_asset(Path(name): Path<String>) -> Response {
-    embedded_asset(&name)
+async fn dashboard_asset(Path(path): Path<String>) -> Response {
+    embedded_asset(&format!("assets/{path}"))
 }
 
-fn embedded_asset(name: &str) -> Response {
-    let Some(file) = ADMIN_ASSETS.get_file(name) else {
-        return (StatusCode::NOT_FOUND, "Dashboard asset not found").into_response();
+async fn spa_fallback(uri: Uri) -> Response {
+    if uri.path().starts_with("/api/") || uri.path().starts_with("/assets/") {
+        return (StatusCode::NOT_FOUND, "Not found").into_response();
+    }
+    embedded_asset("index.html")
+}
+
+fn embedded_asset(path: &str) -> Response {
+    let Some(file) = WEB_DIST.get_file(path) else {
+        return (StatusCode::NOT_FOUND, "Web application asset not found").into_response();
     };
     let content_type = match file
         .path()
@@ -860,6 +897,10 @@ fn embedded_asset(name: &str) -> Response {
         Some("html") => "text/html; charset=utf-8",
         Some("css") => "text/css; charset=utf-8",
         Some("js") => "text/javascript; charset=utf-8",
+        Some("svg") => "image/svg+xml",
+        Some("woff2") => "font/woff2",
+        Some("woff") => "font/woff",
+        Some("png") => "image/png",
         _ => "application/octet-stream",
     };
     let mut response = (
@@ -870,7 +911,7 @@ fn embedded_asset(name: &str) -> Response {
         .into_response();
     response.headers_mut().insert(
         header::CACHE_CONTROL,
-        HeaderValue::from_static(if name == "index.html" {
+        HeaderValue::from_static(if path == "index.html" {
             "no-store"
         } else {
             "public, max-age=3600"
@@ -973,14 +1014,14 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, remote_addr: Sock
         }
     };
 
-    let connected_at = Utc::now();
+    let connected_at = timestamp_now();
     let connection_started = StdInstant::now();
     if let Some(database) = &state.inner.database {
         database.record_connected(
             identity.id,
             &identity.nickname,
             Some(remote_ip),
-            connected_at,
+            &connected_at,
         );
     }
     state.publish_event(
@@ -1014,7 +1055,7 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, remote_addr: Sock
     let client_id = identity.id;
     run_client(socket, state.clone(), identity, outbound_rx, close_rx).await;
     if let Some(database) = &state.inner.database {
-        database.record_disconnected(client_id, Utc::now(), connection_started.elapsed());
+        database.record_disconnected(client_id, &timestamp_now(), connection_started.elapsed());
     }
     state.remove(client_id).await;
 }
@@ -1295,7 +1336,7 @@ async fn handle_client_message(
                 }
             };
             let id = Uuid::now_v7();
-            let ts = Utc::now().to_rfc3339();
+            let ts = timestamp_now();
             if let Some(database) = &state.inner.database {
                 database.record_message(id, &room, &identity.nickname, &text, &ts);
             }
@@ -1425,5 +1466,39 @@ async fn handle_client_message(
                 .await;
         }
         ClientMessage::Ping => state.send_to(&[identity.id], ServerMessage::Pong).await,
+        ClientMessage::Typing { room, is_typing } => {
+            if !identity.rooms.contains(&room) {
+                state
+                    .send_error(identity.id, "not_in_room", "Join the room before typing")
+                    .await;
+                return;
+            }
+            let now = StdInstant::now();
+            if identity
+                .last_typing_at
+                .is_some_and(|last| now.duration_since(last) < state.inner.config.typing_interval)
+            {
+                state
+                    .send_error(
+                        identity.id,
+                        "rate_limited",
+                        "Typing updates are rate limited",
+                    )
+                    .await;
+                return;
+            }
+            identity.last_typing_at = Some(now);
+            state
+                .broadcast_room_except(
+                    &room,
+                    identity.id,
+                    ServerMessage::Typing {
+                        room: room.clone(),
+                        nickname: identity.nickname.clone(),
+                        is_typing,
+                    },
+                )
+                .await;
+        }
     }
 }

@@ -3,7 +3,6 @@ resolver = "2"
 members = [
     "crates/common",
     "crates/server",
-    "crates/client-tui",
 ]
 
 [workspace.package]
