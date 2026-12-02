@@ -138,6 +138,34 @@ async fn admin_auth_stats_kick_and_announcement_work_end_to_end() {
         "unauthorized"
     );
 
+    let dashboard_response = app
+        .clone()
+        .oneshot(request(Method::GET, "/admin", None, ""))
+        .await
+        .expect("public dashboard login is served");
+    assert_eq!(dashboard_response.status(), StatusCode::OK);
+    assert_eq!(
+        dashboard_response.headers()["content-type"],
+        "text/html; charset=utf-8"
+    );
+    assert_eq!(dashboard_response.headers()["cache-control"], "no-store");
+    let dashboard = to_bytes(dashboard_response.into_body(), usize::MAX)
+        .await
+        .expect("dashboard HTML is readable");
+    assert!(String::from_utf8_lossy(&dashboard).contains("RustChat administration"));
+
+    let script_response = app
+        .clone()
+        .oneshot(request(Method::GET, "/admin/assets/app.js", None, ""))
+        .await
+        .expect("dashboard script is served");
+    let script = to_bytes(script_response.into_body(), usize::MAX)
+        .await
+        .expect("dashboard script is readable");
+    let script = String::from_utf8_lossy(&script);
+    assert!(!script.contains("innerHTML"));
+    assert!(script.contains("sessionStorage"));
+
     let bad_token_response = app
         .clone()
         .oneshot(request(

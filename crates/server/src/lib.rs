@@ -30,6 +30,7 @@ use axum::{
 };
 use chrono::{SecondsFormat, Utc};
 use futures_util::{Stream, StreamExt, stream};
+use include_dir::{Dir, include_dir};
 pub mod database;
 use database::{ConnectionRecord, Database};
 use rustchat_common::{
@@ -47,6 +48,7 @@ use tracing::{debug, error, warn};
 use uuid::Uuid;
 
 const OUTBOUND_CAPACITY: usize = 64;
+static ADMIN_ASSETS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/assets");
 
 /// Per-connection message rate limit.
 #[derive(Debug, Clone)]
@@ -335,6 +337,9 @@ impl AppState {
         Router::new()
             .route("/healthz", get(health))
             .route("/ws", get(websocket))
+            .route("/admin", get(dashboard_index))
+            .route("/admin/", get(dashboard_index))
+            .route("/admin/assets/{name}", get(dashboard_asset))
             .merge(admin_routes)
             .layer(middleware::from_fn(security_headers))
             .with_state(self.clone())
@@ -833,6 +838,45 @@ where
 
 async fn health() -> impl IntoResponse {
     axum::Json(HealthResponse { status: "ok" })
+}
+
+async fn dashboard_index() -> Response {
+    embedded_asset("index.html")
+}
+
+async fn dashboard_asset(Path(name): Path<String>) -> Response {
+    embedded_asset(&name)
+}
+
+fn embedded_asset(name: &str) -> Response {
+    let Some(file) = ADMIN_ASSETS.get_file(name) else {
+        return (StatusCode::NOT_FOUND, "Dashboard asset not found").into_response();
+    };
+    let content_type = match file
+        .path()
+        .extension()
+        .and_then(|extension| extension.to_str())
+    {
+        Some("html") => "text/html; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("js") => "text/javascript; charset=utf-8",
+        _ => "application/octet-stream",
+    };
+    let mut response = (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, content_type)],
+        file.contents().to_vec(),
+    )
+        .into_response();
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(if name == "index.html" {
+            "no-store"
+        } else {
+            "public, max-age=3600"
+        }),
+    );
+    response
 }
 
 async fn websocket(
