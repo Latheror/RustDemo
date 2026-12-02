@@ -6,7 +6,9 @@ use axum::{
 };
 use futures_util::SinkExt;
 use rustchat_common::{ClientMessage, PROTOCOL_VERSION, ServerMessage};
-use rustchat_server::{AppState, RateLimit, ServerConfig, serve};
+use rustchat_server::{AppState, RateLimit, ServerConfig, database::Database, serve};
+use sqlx::sqlite::SqliteConnectOptions;
+use tempfile::tempdir;
 use tokio::{net::TcpListener, task::JoinHandle, time::timeout};
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async, tungstenite::protocol::Message as ClientFrame,
@@ -27,11 +29,15 @@ impl Drop for TestServer {
 }
 
 async fn start_server(config: ServerConfig) -> TestServer {
+    start_server_with_state(AppState::new(config)).await
+}
+
+async fn start_server_with_state(state: AppState) -> TestServer {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("test listener binds");
     let address = listener.local_addr().expect("test listener has address");
-    let task = tokio::spawn(serve(listener, AppState::new(config), future::pending()));
+    let task = tokio::spawn(serve(listener, state, future::pending()));
     TestServer {
         url: format!("ws://{address}/ws"),
         task,
@@ -188,4 +194,42 @@ async fn rate_limit_returns_protocol_error() {
         ServerMessage::Error { .. }
     ));
     alice.close(None).await.expect("Alice closes");
+}
+
+#[tokio::test]
+async fn joining_a_room_delivers_persisted_history() {
+    let directory = tempdir().expect("temporary database directory is created");
+    let options = SqliteConnectOptions::new()
+        .filename(directory.path().join("chat.sqlite"))
+        .create_if_missing(true);
+    let database = Database::connect_with_options(options, Duration::from_secs(86_400))
+        .await
+        .expect("database initializes");
+    let server =
+        start_server_with_state(AppState::with_database(ServerConfig::default(), database)).await;
+    let (mut alice, _) = connect_client(&server.url, "Alice").await;
+    send(
+        &mut alice,
+        ClientMessage::Say {
+            room: String::from("general"),
+            text: String::from("persisted message"),
+        },
+    )
+    .await;
+    receive_until(&mut alice, |message| {
+        matches!(message, ServerMessage::Message { text, .. } if text == "persisted message")
+    })
+    .await;
+
+    let (mut bob, _) = connect_client(&server.url, "Bob").await;
+    assert!(matches!(
+        receive_until(&mut bob, |message| {
+            matches!(message, ServerMessage::Message { text, .. } if text == "persisted message")
+        })
+        .await,
+        ServerMessage::Message { .. }
+    ));
+
+    alice.close(None).await.expect("Alice closes");
+    bob.close(None).await.expect("Bob closes");
 }

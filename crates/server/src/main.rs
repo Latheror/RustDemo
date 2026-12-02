@@ -3,7 +3,7 @@
 use std::{net::SocketAddr, time::Duration};
 
 use clap::Parser;
-use rustchat_server::{AppState, RateLimit, ServerConfig, serve};
+use rustchat_server::{AppState, RateLimit, ServerConfig, database::Database, serve};
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
@@ -22,6 +22,12 @@ struct Args {
     /// Disconnect a client when no frame is received for this many seconds.
     #[arg(long, env = "RUSTCHAT_HEARTBEAT_TIMEOUT_SECS", default_value_t = 60)]
     heartbeat_timeout_secs: u64,
+    /// SQLite connection URL.
+    #[arg(long, env = "DATABASE_URL", default_value = "sqlite://rustchat.db")]
+    database_url: String,
+    /// Remove messages older than this many days.
+    #[arg(long, env = "RUSTCHAT_RETENTION_DAYS", default_value_t = 30)]
+    retention_days: u32,
 }
 
 #[tokio::main]
@@ -33,14 +39,22 @@ async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     let listener = TcpListener::bind(args.bind).await?;
     let address = listener.local_addr()?;
-    let state = AppState::new(ServerConfig {
-        rate_limit: RateLimit {
-            max_messages: args.rate_limit,
-            window: Duration::from_secs(args.rate_window_secs),
+    let database = Database::connect(
+        &args.database_url,
+        Duration::from_secs(u64::from(args.retention_days) * 24 * 60 * 60),
+    )
+    .await?;
+    let state = AppState::with_database(
+        ServerConfig {
+            rate_limit: RateLimit {
+                max_messages: args.rate_limit,
+                window: Duration::from_secs(args.rate_window_secs),
+            },
+            heartbeat_timeout: Duration::from_secs(args.heartbeat_timeout_secs),
+            ..ServerConfig::default()
         },
-        heartbeat_timeout: Duration::from_secs(args.heartbeat_timeout_secs),
-        ..ServerConfig::default()
-    });
+        database,
+    );
 
     tracing::info!(%address, "RustChat server is listening");
     serve(listener, state, async {

@@ -5,6 +5,7 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     future::Future,
+    net::SocketAddr,
     sync::Arc,
     time::{Duration, Instant as StdInstant},
 };
@@ -12,7 +13,7 @@ use std::{
 use axum::{
     Router,
     extract::{
-        State,
+        ConnectInfo, State,
         ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code},
     },
     response::IntoResponse,
@@ -20,6 +21,8 @@ use axum::{
 };
 use chrono::Utc;
 use futures_util::StreamExt;
+pub mod database;
+use database::Database;
 use rustchat_common::{
     ClientMessage, MAX_FRAME_SIZE, PROTOCOL_VERSION, ServerMessage, validate_message,
     validate_nickname, validate_room,
@@ -86,6 +89,7 @@ pub struct AppState {
 struct Inner {
     registry: RwLock<Registry>,
     config: ServerConfig,
+    database: Option<Database>,
 }
 
 #[derive(Default)]
@@ -120,6 +124,15 @@ struct HealthResponse {
 impl AppState {
     /// Creates an empty chat server state with its default room.
     pub fn new(config: ServerConfig) -> Self {
+        Self::build(config, None)
+    }
+
+    /// Creates a server state backed by the supplied SQLite database.
+    pub fn with_database(config: ServerConfig, database: Database) -> Self {
+        Self::build(config, Some(database))
+    }
+
+    fn build(config: ServerConfig, database: Option<Database>) -> Self {
         let mut registry = Registry::default();
         registry
             .rooms
@@ -128,6 +141,7 @@ impl AppState {
             inner: Arc::new(Inner {
                 registry: RwLock::new(registry),
                 config,
+                database,
             }),
         }
     }
@@ -250,6 +264,28 @@ impl AppState {
                 .send_replace(Some(String::from("server shutting down")));
         }
     }
+
+    async fn send_history(&self, id: Uuid, room: &str) {
+        let Some(database) = &self.inner.database else {
+            return;
+        };
+        match database.history(room).await {
+            Ok(messages) => {
+                for message in messages {
+                    self.send_to(&[id], message).await;
+                }
+            }
+            Err(error) => {
+                warn!(%error, %room, "could not load room history");
+                self.send_error(
+                    id,
+                    "history_unavailable",
+                    "Room history could not be loaded",
+                )
+                .await;
+            }
+        }
+    }
 }
 
 /// Serves HTTP and WebSocket routes until the supplied shutdown future resolves.
@@ -262,26 +298,40 @@ where
     F: Future<Output = ()> + Send + 'static,
 {
     let shutdown_state = state.clone();
-    axum::serve(listener, state.router())
-        .with_graceful_shutdown(async move {
-            shutdown_signal.await;
-            shutdown_state.shutdown().await;
-        })
-        .await
+    let serving = axum::serve(
+        listener,
+        state
+            .router()
+            .into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        shutdown_signal.await;
+        shutdown_state.shutdown().await;
+    });
+    let result = serving.await;
+    if let Some(database) = &state.inner.database {
+        database.flush().await.map_err(std::io::Error::other)?;
+    }
+    result
 }
 
 async fn health() -> impl IntoResponse {
     axum::Json(HealthResponse { status: "ok" })
 }
 
-async fn websocket(State(state): State<AppState>, upgrade: WebSocketUpgrade) -> impl IntoResponse {
+async fn websocket(
+    State(state): State<AppState>,
+    upgrade: WebSocketUpgrade,
+    connect_info: ConnectInfo<SocketAddr>,
+) -> impl IntoResponse {
+    let remote_addr = connect_info.0;
     upgrade
         .max_message_size(MAX_FRAME_SIZE)
         .max_frame_size(MAX_FRAME_SIZE)
-        .on_upgrade(move |socket| handle_socket(socket, state))
+        .on_upgrade(move |socket| handle_socket(socket, state, remote_addr))
 }
 
-async fn handle_socket(mut socket: WebSocket, state: AppState) {
+async fn handle_socket(mut socket: WebSocket, state: AppState, remote_addr: SocketAddr) {
     let hello_result = time::timeout(state.inner.config.hello_timeout, socket.next()).await;
     let hello = match hello_result {
         Ok(Some(Ok(Message::Text(text)))) => {
@@ -357,6 +407,17 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
         }
     };
 
+    let connected_at = Utc::now();
+    let connection_started = StdInstant::now();
+    if let Some(database) = &state.inner.database {
+        database.record_connected(
+            identity.id,
+            &identity.nickname,
+            Some(remote_addr.ip().to_string()),
+            connected_at,
+        );
+    }
+
     if outbound_tx
         .send(Outbound::Message(ServerMessage::Welcome {
             user_id: identity.id,
@@ -369,6 +430,7 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
         state.remove(identity.id).await;
         return;
     }
+    state.send_history(identity.id, "general").await;
     state
         .broadcast_room(
             "general",
@@ -381,6 +443,9 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
 
     let client_id = identity.id;
     run_client(socket, state.clone(), identity, outbound_rx, close_rx).await;
+    if let Some(database) = &state.inner.database {
+        database.record_disconnected(client_id, Utc::now(), connection_started.elapsed());
+    }
     state.remove(client_id).await;
 }
 
@@ -558,6 +623,10 @@ async fn handle_client_message(
                 }
             };
             if joined {
+                if let Some(database) = &state.inner.database {
+                    database.record_room(&room);
+                }
+                state.send_history(identity.id, &room).await;
                 state
                     .broadcast_room(
                         &room,
@@ -631,15 +700,20 @@ async fn handle_client_message(
                     return;
                 }
             };
+            let id = Uuid::now_v7();
+            let ts = Utc::now().to_rfc3339();
+            if let Some(database) = &state.inner.database {
+                database.record_message(id, &room, &identity.nickname, &text, &ts);
+            }
             state
                 .broadcast_room(
                     &room,
                     ServerMessage::Message {
-                        id: Uuid::now_v7(),
+                        id,
                         room: room.clone(),
                         from: identity.nickname.clone(),
                         text,
-                        ts: Utc::now().to_rfc3339(),
+                        ts,
                     },
                 )
                 .await;
