@@ -1,6 +1,66 @@
 {
   "version": "2.0.0",
+  "inputs": [
+    {
+      "id": "rustchatClientNickname",
+      "type": "promptString",
+      "description": "Nickname for this RustChat client",
+      "default": "Guest"
+    }
+  ],
   "tasks": [
+    {
+      "label": "Start server",
+      "type": "process",
+      "command": "cargo",
+      "args": [
+        "run",
+        "-p",
+        "rustchat-server",
+        "--",
+        "--bind",
+        "127.0.0.1:3000"
+      ],
+      "options": {
+        "env": {
+          "ADMIN_TOKEN": "local-rustchat-development-token",
+          "DATABASE_URL": "sqlite://rustchat-dev.db"
+        }
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "group": "rustchat-server"
+      },
+      "problemMatcher": "$rustc"
+    },
+    {
+      "label": "Start client",
+      "type": "process",
+      "command": "cargo",
+      "args": [
+        "run",
+        "-p",
+        "rustchat-client-tui",
+        "--",
+        "--server",
+        "ws://127.0.0.1:3000/ws",
+        "--nick",
+        "${input:rustchatClientNickname}",
+        "--room",
+        "general"
+      ],
+      "runOptions": {
+        "instanceLimit": 10
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "new",
+        "group": "rustchat-clients",
+        "clear": true
+      },
+      "problemMatcher": "$rustc"
+    },
     {
       "label": "build",
       "type": "shell",
