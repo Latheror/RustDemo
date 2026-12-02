@@ -6,6 +6,26 @@ RustChat is a real-time chat system composed of a server, a terminal client, and
 
 Prerequisites: a recent stable Rust toolchain with `rustfmt` and `clippy`.
 
+## Run the chat server
+
+Start the server in PowerShell:
+
+```powershell
+cargo run -p rustchat-server -- --bind 127.0.0.1:3000
+```
+
+In another PowerShell window, verify its health endpoint:
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:3000/healthz
+```
+
+The WebSocket chat endpoint is `ws://127.0.0.1:3000/ws`. Run the server integration tests with:
+
+```powershell
+cargo test -p rustchat-server --test chat
+```
+
 ```powershell
 cargo build --workspace
 cargo test --workspace
